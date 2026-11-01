@@ -27,7 +27,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 # КОНФИГУРАЦИЯ БОТА И СЕРВЕРА
 # ==========================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "8954526973:AAHPPS9EW9I9rPYH27F0alvk5nS3E5gQBNg")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8418841665"))
 PORT = int(os.getenv("PORT", "25106"))
 DB_PATH = "tracker.db"
 
@@ -256,37 +256,38 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
 # ==========================================
 router = Router()
 
+# ==========================================
+# ЗАЩИТА: ДОСТУП ТОЛЬКО ДЛЯ ВЛАДЕЛЬЦА (ID 8418841665)
+# ==========================================
+@router.message.outer_middleware()
+async def admin_only_message_middleware(handler, event: Message, data):
+    if not event.from_user or event.from_user.id != ADMIN_ID:
+        logging.warning(f"Попытка несанкционированного доступа от User ID {event.from_user.id if event.from_user else 'unknown'}")
+        await event.answer("⛔ <b>Доступ запрещён.</b> Этот бот работает в приватном режиме только для владельца.")
+        return
+    return await handler(event, data)
+
+@router.callback_query.outer_middleware()
+async def admin_only_callback_middleware(handler, event: CallbackQuery, data):
+    if not event.from_user or event.from_user.id != ADMIN_ID:
+        logging.warning(f"Попытка клика инлайн-кнопки от User ID {event.from_user.id if event.from_user else 'unknown'}")
+        await event.answer("⛔ Доступ запрещён.", show_alert=True)
+        return
+    return await handler(event, data)
+
 @router.message(CommandStart())
 async def cmd_start(message: Message):
-    global ADMIN_ID
-    user_id = message.from_user.id
-    
-    # Автоматическая привязка первого написавшего как владельца
-    if ADMIN_ID == 0:
-        ADMIN_ID = user_id
-        await set_setting("admin_id", str(ADMIN_ID))
-        logging.info(f"👑 Владелец успешно привязан к Telegram ID: {ADMIN_ID}")
-        await message.answer(
-            f"👑 <b>Вы успешно привязаны как единственный владелец бота!</b>\n\n"
-            f"Ваш Telegram ID: <code>{user_id}</code>\n"
-            f"Бот переведён в защищённый приватный режим. Все функции доступны только вам.",
-            reply_markup=get_main_keyboard()
-        )
-        return
-
-    if user_id != ADMIN_ID:
-        await message.answer("⛔ <b>Доступ запрещён.</b> Этот бот работает в приватном режиме.")
-        return
-
     await message.answer(
-        "👋 <b>Панель управления RolsTracker</b>\n\n"
-        "🔐 <b>Аппаратная классификация TPM 2.0</b>:\n"
-        "Каждое устройство однозначно определяется по неэкспортируемому ключу чипа TPM.\n\n"
-        "🛡 <b>Защита и бан-система</b>:\n"
-        "• Мгновенный авто-бан устройств при обнаружении отладчиков\n"
-        "• Ручная блокировка по TPM HWID или Client ID\n"
-        "• Онлайн-мониторинг игры Valorant и активности мыши\n\n"
-        "Выберите действие в меню ниже 👇",
+        f"👋 <b>Панель управления RolsTracker</b>\n\n"
+        f"👑 <b>Владелец бота:</b> <code>{ADMIN_ID}</code>\n"
+        f"🔒 <b>Режим доступа:</b> Закрытый (только для вас)\n\n"
+        f"🔐 <b>Аппаратная классификация TPM 2.0</b>:\n"
+        f"Каждое устройство однозначно определяется по неэкспортируемому аппаратному ключу чипа TPM.\n\n"
+        f"🛡 <b>Защита и бан-система</b>:\n"
+        f"• Авто-бан при обнаружении отладчиков (x64dbg, Cheat Engine и др.)\n"
+        f"• Ручной бан нарушителей по TPM HWID или Client ID\n"
+        f"• Мониторинг онлайна Valorant и активности мыши (АФК ≥ 15 мин)\n\n"
+        f"Используйте кнопки меню ниже 👇",
         reply_markup=get_main_keyboard()
     )
 
