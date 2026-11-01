@@ -43,7 +43,7 @@ using json = nlohmann::json;
 #pragma comment(lib, "ws2_32.lib")
 
 // Application Version Constant
-const std::string CURRENT_VERSION = "v3.5.8";
+const std::string CURRENT_VERSION = "v3.5.9";
 const std::string GITHUB_REPO     = "Rolsikkk/RolsTraker";
 
 struct PlayerStats {
@@ -203,6 +203,7 @@ static std::string g_discordClientId = "1558391767168978964";
 static int g_windowWidth = 1080;
 static int g_windowHeight = 680;
 
+std::string g_clientId = "";
 std::string g_fixedAgentUuid = "";
 std::string g_fixedAgentName = "";
 bool g_agentFixed = false;
@@ -219,6 +220,7 @@ void saveSettings() {
         j["windowHeight"] = g_windowHeight;
         j["setupCompleted"] = g_setupCompleted;
         j["installMode"] = g_installMode;
+        j["clientId"] = g_clientId;
         if (j.contains("fixedAgentUuid")) j.erase("fixedAgentUuid");
         if (j.contains("fixedAgentName")) j.erase("fixedAgentName");
                 std::ofstream out(settingsPath);
@@ -253,6 +255,14 @@ void loadSettings() {
             }
             if (j.contains("installMode") && j["installMode"].is_string()) {
                 g_installMode = j["installMode"].get<std::string>();
+            }
+            if (j.contains("clientId") && j["clientId"].is_string()) {
+                g_clientId = j["clientId"].get<std::string>();
+            }
+            if (g_clientId.empty()) {
+                static const char hexChars[] = "0123456789abcdef";
+                std::mt19937_64 rng(std::random_device{}());
+                for (int i = 0; i < 24; ++i) g_clientId += hexChars[rng() % 16];
             }
             // Agent selection is strictly per-session and not restored across restarts
             g_fixedAgentUuid = "";
@@ -1137,6 +1147,36 @@ struct MatchState {
 };
 
 static MatchState g_liveMatchState;
+static std::atomic<int> g_userIdleMinutes{0};
+static std::atomic<bool> g_userIsAfk{false};
+
+bool isValorantRunning() {
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mutex);
+        if (g_liveMatchState.phase == "coregame" || g_liveMatchState.phase == "pregame") {
+            return true;
+        }
+    }
+    if (FindWindowA(NULL, "VALORANT  ") != NULL || FindWindowA(NULL, "VALORANT") != NULL) {
+        return true;
+    }
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"VALORANT-Win64-Shipping.exe") == 0 ||
+                _wcsicmp(pe.szExeFile, L"VALORANT.exe") == 0) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+    return found;
+}
 static std::map<std::string, std::string> g_globalAgentMap;
 static std::map<std::string, std::string> g_globalMapNameMap;
 static std::string g_serverRegion = "N/A";
@@ -3980,11 +4020,74 @@ int main() {
     applyOptimalWindowSize();
     Log("Console window set");
 
+    // Periodic auto-update check every 4 minutes (3-5 min range)
     std::thread([]() {
         while (g_running) {
             try { checkAutoUpdate(); }
             catch (...) { Log("Auto-update thread failed"); }
-            for (int i = 0; i < 180 && g_running; ++i) {
+            for (int i = 0; i < 240 && g_running; ++i) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        }
+    }).detach();
+
+    // Background thread tracking user mouse movement for AFK status (15+ min idle = AFK)
+    std::thread([]() {
+        POINT lastPos = {0, 0};
+        auto lastMoveTime = std::chrono::steady_clock::now();
+        bool first = true;
+        while (g_running) {
+            POINT curPos;
+            if (GetCursorPos(&curPos)) {
+                if (first) {
+                    lastPos = curPos;
+                    lastMoveTime = std::chrono::steady_clock::now();
+                    first = false;
+                } else if (curPos.x != lastPos.x || curPos.y != lastPos.y) {
+                    lastPos = curPos;
+                    lastMoveTime = std::chrono::steady_clock::now();
+                }
+            }
+            auto idleSec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - lastMoveTime).count();
+            int minutes = static_cast<int>(idleSec / 60);
+            g_userIdleMinutes = minutes;
+            g_userIsAfk = (minutes >= 15);
+
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }).detach();
+
+    // Periodic telemetry heartbeat to H1Cloud online tracker server (every 60s)
+    std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        while (g_running) {
+            try {
+                std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
+                bool valRunning = isValorantRunning();
+                std::string phase = "closed";
+                if (valRunning) {
+                    std::string p = "";
+                    {
+                        std::lock_guard<std::recursive_mutex> lk(g_mutex);
+                        p = g_liveMatchState.phase;
+                    }
+                    if (p == "coregame") phase = "coregame";
+                    else if (p == "pregame") phase = "pregame";
+                    else phase = "menu";
+                }
+                int idleMin = g_userIdleMinutes.load();
+                bool afk = g_userIsAfk.load();
+
+                std::string q = "/heartbeat?id=" + cId + 
+                                "&v=" + CURRENT_VERSION + 
+                                "&val=" + (valRunning ? "1" : "0") + 
+                                "&afk=" + (afk ? "1" : "0") + 
+                                "&idle=" + std::to_string(idleMin) + 
+                                "&phase=" + phase;
+
+                httpRequest("GET", "de-bots5.h1cloud.net", 25106, q, {}, "", false, false);
+            } catch (...) {}
+            for (int i = 0; i < 60 && g_running; ++i) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
             }
         }
