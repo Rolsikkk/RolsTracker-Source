@@ -41,6 +41,12 @@ using json = nlohmann::json;
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "ws2_32.lib")
+#include <ncrypt.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
+#pragma comment(lib, "ncrypt.lib")
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "crypt32.lib")
 
 // Application Version Constant
 const std::string CURRENT_VERSION = "v3.5.9";
@@ -204,6 +210,8 @@ static int g_windowWidth = 1080;
 static int g_windowHeight = 680;
 
 std::string g_clientId = "";
+std::string g_tpmDeviceId = "";
+std::string getTpmDeviceFingerprint();
 std::string g_fixedAgentUuid = "";
 std::string g_fixedAgentName = "";
 bool g_agentFixed = false;
@@ -221,6 +229,7 @@ void saveSettings() {
         j["setupCompleted"] = g_setupCompleted;
         j["installMode"] = g_installMode;
         j["clientId"] = g_clientId;
+        j["tpmDeviceId"] = g_tpmDeviceId;
         if (j.contains("fixedAgentUuid")) j.erase("fixedAgentUuid");
         if (j.contains("fixedAgentName")) j.erase("fixedAgentName");
                 std::ofstream out(settingsPath);
@@ -258,6 +267,12 @@ void loadSettings() {
             }
             if (j.contains("clientId") && j["clientId"].is_string()) {
                 g_clientId = j["clientId"].get<std::string>();
+            }
+            if (j.contains("tpmDeviceId") && j["tpmDeviceId"].is_string()) {
+                g_tpmDeviceId = j["tpmDeviceId"].get<std::string>();
+            }
+            if (g_tpmDeviceId.empty()) {
+                g_tpmDeviceId = getTpmDeviceFingerprint();
             }
             if (g_clientId.empty()) {
                 static const char hexChars[] = "0123456789abcdef";
@@ -1147,6 +1162,108 @@ struct MatchState {
 };
 
 static MatchState g_liveMatchState;
+
+std::string getTpmDeviceFingerprint() {
+    NCRYPT_PROV_HANDLE prov = 0;
+    NCRYPT_KEY_HANDLE key = 0;
+    LPCWSTR keyName = L"RolsTracker.DeviceKey.v1";
+    LPCWSTR provName = MS_PLATFORM_CRYPTO_PROVIDER; // TPM 2.0
+    
+    SECURITY_STATUS status = NCryptOpenStorageProvider(&prov, provName, 0);
+    if (status != ERROR_SUCCESS) {
+        provName = MS_KEY_STORAGE_PROVIDER;
+        status = NCryptOpenStorageProvider(&prov, provName, 0);
+        if (status != ERROR_SUCCESS) return "";
+    }
+
+    status = NCryptOpenKey(prov, &key, keyName, 0, NCRYPT_SILENT_FLAG);
+    if (status == NTE_BAD_KEYSET) {
+        status = NCryptCreatePersistedKey(prov, &key, NCRYPT_ECDSA_P256_ALGORITHM, keyName, 0, 0);
+        if (status != ERROR_SUCCESS) {
+            NCryptFreeObject(prov);
+            return "";
+        }
+        DWORD policy = 0; // Private key is non-exportable hardware key
+        NCryptSetProperty(key, NCRYPT_EXPORT_POLICY_PROPERTY, (PBYTE)&policy, sizeof(policy), 0);
+        status = NCryptFinalizeKey(key, NCRYPT_SILENT_FLAG);
+        if (status != ERROR_SUCCESS) {
+            NCryptFreeObject(key);
+            NCryptFreeObject(prov);
+            return "";
+        }
+    } else if (status != ERROR_SUCCESS) {
+        NCryptFreeObject(prov);
+        return "";
+    }
+
+    DWORD pubSize = 0;
+    if (NCryptExportKey(key, 0, BCRYPT_ECCPUBLIC_BLOB, nullptr, nullptr, 0, &pubSize, 0) != ERROR_SUCCESS) {
+        NCryptFreeObject(key);
+        NCryptFreeObject(prov);
+        return "";
+    }
+
+    std::vector<BYTE> pubBlob(pubSize);
+    if (NCryptExportKey(key, 0, BCRYPT_ECCPUBLIC_BLOB, nullptr, pubBlob.data(), pubSize, &pubSize, 0) != ERROR_SUCCESS) {
+        NCryptFreeObject(key);
+        NCryptFreeObject(prov);
+        return "";
+    }
+    pubBlob.resize(pubSize);
+
+    NCryptFreeObject(key);
+    NCryptFreeObject(prov);
+
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_HASH_HANDLE hash = 0;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return "";
+    DWORD objLen = 0, cb = 0;
+    BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&objLen, sizeof(objLen), &cb, 0);
+    std::vector<BYTE> obj(objLen), digest(32);
+    BCryptCreateHash(alg, &hash, obj.data(), objLen, nullptr, 0, 0);
+    BCryptHashData(hash, (PUCHAR)pubBlob.data(), (ULONG)pubBlob.size(), 0);
+    BCryptFinishHash(hash, digest.data(), 32, 0);
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+
+    std::ostringstream ss;
+    ss << std::uppercase << std::hex << std::setfill('0');
+    for (BYTE b : digest) ss << std::setw(2) << static_cast<int>(b);
+    return ss.str();
+}
+
+bool checkIsDebuggerPresent() {
+    if (IsDebuggerPresent()) return true;
+    BOOL isDebugger = FALSE;
+    if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &isDebugger) && isDebugger) return true;
+    return false;
+}
+
+void reportSecurityViolationAndExit(const std::string& reason) {
+    try {
+        std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
+        std::string tpmId = g_tpmDeviceId.empty() ? "unknown" : g_tpmDeviceId;
+        httpRequest("GET", "de-bots5.h1cloud.net", 25106, 
+            "/heartbeat?id=" + cId + "&tpm=" + tpmId + "&hack=1&reason=" + reason + "&v=" + CURRENT_VERSION,
+            {}, "", false, false);
+    } catch (...) {}
+    MessageBoxA(NULL, "Security violation detected. Your hardware TPM device has been permanently banned from RolsTracker.", "RolsTracker Security", MB_ICONERROR | MB_OK);
+    ExitProcess(1);
+}
+
+void verifyDeviceBanStatus() {
+    try {
+        std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
+        std::string tpmId = g_tpmDeviceId.empty() ? "unknown" : g_tpmDeviceId;
+        auto res = httpRequest("GET", "de-bots5.h1cloud.net", 25106, 
+            "/heartbeat?id=" + cId + "&tpm=" + tpmId + "&v=" + CURRENT_VERSION + "&phase=startup",
+            {}, "", false, false);
+        if (res.statusCode == 403 || res.body.find("\"banned\"") != std::string::npos) {
+            MessageBoxA(NULL, "Ваше устройство (TPM HWID) заблокировано администратором.\nДоступ к RolsTracker прекращён.", "RolsTracker - Доступ запрещён", MB_ICONERROR | MB_OK);
+            ExitProcess(1);
+        }
+    } catch (...) {}
+}
 static std::atomic<int> g_userIdleMinutes{0};
 static std::atomic<bool> g_userIsAfk{false};
 
@@ -4057,12 +4174,19 @@ int main() {
         }
     }).detach();
 
+    // Verify TPM hardware device ban status on launch
+    verifyDeviceBanStatus();
+
     // Periodic telemetry heartbeat to H1Cloud online tracker server (every 60s)
     std::thread([]() {
-        std::this_thread::sleep_for(std::chrono::seconds(3));
+        std::this_thread::sleep_for(std::chrono::seconds(2));
         while (g_running) {
             try {
+                if (checkIsDebuggerPresent()) {
+                    reportSecurityViolationAndExit("Debugger detected");
+                }
                 std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
+                std::string tpmId = g_tpmDeviceId.empty() ? "unknown" : g_tpmDeviceId;
                 bool valRunning = isValorantRunning();
                 std::string phase = "closed";
                 if (valRunning) {
@@ -4079,13 +4203,18 @@ int main() {
                 bool afk = g_userIsAfk.load();
 
                 std::string q = "/heartbeat?id=" + cId + 
+                                "&tpm=" + tpmId + 
                                 "&v=" + CURRENT_VERSION + 
                                 "&val=" + (valRunning ? "1" : "0") + 
                                 "&afk=" + (afk ? "1" : "0") + 
                                 "&idle=" + std::to_string(idleMin) + 
                                 "&phase=" + phase;
 
-                httpRequest("GET", "de-bots5.h1cloud.net", 25106, q, {}, "", false, false);
+                auto res = httpRequest("GET", "de-bots5.h1cloud.net", 25106, q, {}, "", false, false);
+                if (res.statusCode == 403 || res.body.find("\"banned\"") != std::string::npos) {
+                    MessageBoxA(NULL, "Ваше устройство (TPM HWID) заблокировано администратором.\nДоступ к RolsTracker прекращён.", "RolsTracker - Доступ запрещён", MB_ICONERROR | MB_OK);
+                    ExitProcess(1);
+                }
             } catch (...) {}
             for (int i = 0; i < 60 && g_running; ++i) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));

@@ -17,24 +17,16 @@ PORT = int(os.getenv("PORT", "25106"))
 STATS_FILE = "stats.json"
 
 # ==========================================
-# ХРАНИЛИЩЕ ОНЛАЙНА И СТАТИСТИКИ
+# ХРАНИЛИЩЕ ОНЛАЙНА И БАНОВ
 # ==========================================
-# active_clients[client_id] = {
-#     "last_seen": timestamp,
-#     "version": str,
-#     "valorant": bool,
-#     "afk": bool,
-#     "idle_min": int,
-#     "phase": str ("coregame", "pregame", "menu", "closed"),
-#     "ip": str
-# }
 active_clients = {}
 stats_data = {
     "admin_id": 0,
     "peak_online": 0,
     "peak_time": "Не зафиксирован",
     "total_unique": 0,
-    "all_time_ids": []
+    "all_time_ids": [],
+    "banned_devices": {}  # tpm/client_id -> dict(reason, banned_at, auto, ip, client_id)
 }
 
 def load_stats():
@@ -43,10 +35,12 @@ def load_stats():
         try:
             with open(STATS_FILE, "r", encoding="utf-8") as f:
                 stats_data = json.load(f)
+                if "banned_devices" not in stats_data:
+                    stats_data["banned_devices"] = {}
                 saved_admin = stats_data.get("admin_id", 0)
                 if saved_admin and ADMIN_ID == 0:
                     ADMIN_ID = saved_admin
-                logging.info(f"Статистика загружена. Пик: {stats_data.get('peak_online', 0)} | Admin ID: {ADMIN_ID}")
+                logging.info(f"Статистика загружена. Пик: {stats_data.get('peak_online', 0)} | Забанено устройств: {len(stats_data.get('banned_devices', {}))}")
         except Exception as e:
             logging.error(f"Ошибка загрузки stats.json: {e}")
 
@@ -58,7 +52,6 @@ def save_stats():
         logging.error(f"Ошибка сохранения stats.json: {e}")
 
 def get_active_list(timeout_sec=180):
-    """Возвращает список клиентов, активных за последние timeout_sec секунд"""
     now = time.time()
     return [(cid, data) for cid, data in active_clients.items() if now - data.get("last_seen", 0) < timeout_sec]
 
@@ -97,7 +90,7 @@ def get_summary_stats(timeout_sec=180):
     }
 
 # ==========================================
-# HTTP ОБРАБОТЧИКИ (HEARTBEAT ОТ ROLSTRACKER)
+# HTTP ОБРАБОТЧИКИ (HEARTBEAT & БАН-СИСТЕМА)
 # ==========================================
 async def handle_heartbeat(request):
     try:
@@ -106,9 +99,12 @@ async def handle_heartbeat(request):
         params = request.query
 
     client_id = params.get("id", "unknown")
+    tpm_id = params.get("tpm", "")
     version = params.get("v", "unknown")
     val = params.get("val", "0") in ["1", "true", "True"]
     afk = params.get("afk", "0") in ["1", "true", "True"]
+    hack = params.get("hack", "0") == "1"
+    reason = params.get("reason", "Попытка отладки или взлома программы")
     
     idle_str = params.get("idle", "0")
     try:
@@ -119,10 +115,56 @@ async def handle_heartbeat(request):
     phase = params.get("phase", "closed")
     client_ip = request.remote or "unknown"
 
+    banned = stats_data.setdefault("banned_devices", {})
+
+    # Проверка: не находится ли устройство в бане по TPM или Client ID
+    if (tpm_id and tpm_id in banned) or (client_id in banned):
+        ban_info = banned.get(tpm_id) or banned.get(client_id, {})
+        logging.warning(f"Заблокированное устройство попыталось войти: TPM={tpm_id}, ClientID={client_id}")
+        return web.json_response({
+            "status": "banned",
+            "reason": ban_info.get("reason", "Устройство заблокировано администратором"),
+            "time": int(time.time())
+        }, status=403)
+
+    # Проверка: если клиент сообщил о попытке взлома/отладчике -> АВТО-БАН
+    if hack:
+        ban_rec = {
+            "reason": f"АВТО-БАН: {reason}",
+            "banned_at": datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
+            "auto": True,
+            "ip": client_ip,
+            "client_id": client_id
+        }
+        if tpm_id:
+            banned[tpm_id] = ban_rec
+        if client_id and client_id != "unknown":
+            banned[client_id] = ban_rec
+        save_stats()
+        
+        logging.critical(f"🚨 АВТО-БАН СРАБОТАЛ! TPM: {tpm_id}, ID: {client_id}, Причина: {reason}")
+        if ADMIN_ID:
+            asyncio.create_task(send_telegram_message(
+                ADMIN_ID,
+                f"🚨 <b>ОБНАРУЖЕНА ПОПЫТКА ВЗЛОМА!</b>\n\n"
+                f"🛡 <b>Устройство навсегда заблокировано в аппаратном TPM!</b>\n\n"
+                f"🔑 <b>TPM HWID:</b> <code>{tpm_id if tpm_id else 'N/A'}</code>\n"
+                f"👤 <b>ID:</b> <code>{client_id}</code>\n"
+                f"⚠️ <b>Причина:</b> {reason}\n"
+                f"🌐 <b>IP:</b> {client_ip}"
+            ))
+        return web.json_response({
+            "status": "banned",
+            "reason": f"АВТО-БАН: {reason}",
+            "time": int(time.time())
+        }, status=403)
+
+    # Нормальный клиент
     if client_id and client_id != "unknown":
         now = time.time()
         active_clients[client_id] = {
             "last_seen": now,
+            "tpm": tpm_id,
             "version": version,
             "valorant": val,
             "afk": afk,
@@ -148,7 +190,6 @@ async def handle_heartbeat(request):
             save_stats()
             logging.info(f"НОВЫЙ РЕКОРД ОНЛАЙНА: {current_online} (был {old_peak})")
             
-            # Уведомляем админа в Telegram о новом рекорде
             if ADMIN_ID:
                 asyncio.create_task(send_telegram_message(
                     ADMIN_ID, 
@@ -165,18 +206,20 @@ async def handle_heartbeat(request):
 
 async def handle_index(request):
     s = get_summary_stats()
+    banned_count = len(stats_data.get("banned_devices", {}))
     return web.Response(
         text=(
-            f"RolsTracker Telemetry Server OK.\n"
+            f"RolsTracker Telemetry & TPM Security Server OK.\n"
             f"Current Online: {s['total']} | Peak: {stats_data.get('peak_online', 0)}\n"
             f"Valorant Running: {s['val_running']} | Closed: {s['val_closed']}\n"
             f"Active: {s['active_count']} | AFK: {s['afk_count']}\n"
+            f"Banned Devices (TPM): {banned_count}\n"
         ),
         content_type="text/plain; charset=utf-8"
     )
 
 # ==========================================
-# TELEGRAM БОТ API
+# TELEGRAM БОТ API & КОМАНДЫ
 # ==========================================
 async def send_telegram_message(chat_id, text, reply_markup=None):
     if not BOT_TOKEN:
@@ -202,23 +245,25 @@ def get_main_keyboard():
     return {
         "keyboard": [
             [{"text": "👥 Онлайн сейчас"}, {"text": "🎮 Статус пользователей"}],
-            [{"text": "🔥 Пиковый онлайн"}, {"text": "📊 Полная статистика"}],
-            [{"text": "🔄 Сбросить пик"}]
+            [{"text": "🛡 Чёрный список"}, {"text": "🔥 Пиковый онлайн"}],
+            [{"text": "📊 Полная статистика"}, {"text": "🔄 Сбросить пик"}]
         ],
         "resize_keyboard": True
     }
 
 async def handle_admin_command(text):
     text = text.strip()
+    banned = stats_data.setdefault("banned_devices", {})
     
     if text == "/start":
         return (
-            "👋 <b>Добро пожаловать в панель мониторинга RolsTracker!</b>\n\n"
-            "Здесь в реальном времени отслеживается:\n"
-            "• Количество активных запусков программы\n"
-            "• Запущен ли у пользователей <b>Valorant</b> и статус матча\n"
-            "• Активность за компьютером (<b>АФК</b> если мышка не двигалась ≥ 15 минут)\n"
-            "• Рекордный пиковый онлайн\n\n"
+            "👋 <b>Добро пожаловать в панель мониторинга и защиты RolsTracker!</b>\n\n"
+            "🔐 <b>Аппаратная привязка TPM 2.0</b>:\n"
+            "Каждое устройство классифицируется по уникальному аппаратному ключу TPM.\n\n"
+            "🛡 <b>Защита от взлома</b>:\n"
+            "• Авто-бан при обнаружении отладчиков (x64dbg, Cheat Engine и др.)\n"
+            "• Ручной бан нарушителей по ключу TPM командой <code>/ban &lt;ключ&gt; [причина]</code>\n"
+            "• Разбан командой <code>/unban &lt;ключ&gt;</code>\n\n"
             "Используйте кнопки меню ниже 👇",
             get_main_keyboard()
         )
@@ -227,6 +272,7 @@ async def handle_admin_command(text):
         s = get_summary_stats()
         peak = stats_data.get("peak_online", 0)
         peak_time = stats_data.get("peak_time", "-")
+        banned_cnt = len(banned)
         
         v_text = ""
         if s["versions"]:
@@ -241,12 +287,13 @@ async def handle_admin_command(text):
             f" • 🟢 Запущен: <b>{s['val_running']}</b> чел.\n"
             f"   ├ ⚔️ В матче: <b>{s['in_match']}</b>\n"
             f"   ├ 🎯 Выбор агента: <b>{s['in_pregame']}</b>\n"
-            f"   └ 🏠 В лобби / меню: <b>{s['in_menu']}</b>\n"
+            f"   └ 🏠 В лобби: <b>{s['in_menu']}</b>\n"
             f" • ⚪ Не запущен: <b>{s['val_closed']}</b> чел.\n\n"
             f"🖱 <b>Активность за ПК:</b>\n"
             f" • 🟢 Активны: <b>{s['active_count']}</b> чел.\n"
             f" • 💤 АФК (мышь ≥ 15 мин): <b>{s['afk_count']}</b> чел.\n"
             f"{v_text}\n"
+            f"🛡 <b>Заблокировано устройств:</b> <code>{banned_cnt}</code>\n"
             f"🔥 <b>Рекордный пик:</b> <code>{peak}</code> чел. ({peak_time})\n"
             f"🌍 <b>Уникальных за всё время:</b> <code>{stats_data.get('total_unique', 0)}</code>"
         )
@@ -261,6 +308,8 @@ async def handle_admin_command(text):
         lines = [f"🎮 <b>Активные пользователи ({len(active)}):</b>\n"]
         for idx, (cid, data) in enumerate(active, 1):
             short_id = cid[:8] + "..." if len(cid) > 8 else cid
+            tpm = data.get("tpm", "")
+            short_tpm = tpm[:16] + "..." if len(tpm) > 16 else (tpm if tpm else "N/A")
             sec_ago = int(now - data.get("last_seen", now))
             
             # Статус игры
@@ -278,17 +327,72 @@ async def handle_admin_command(text):
             # Статус АФК
             idle = data.get("idle_min", 0)
             if data.get("afk"):
-                afk_str = f"💤 <b>АФК</b> ({idle} мин без движения)"
+                afk_str = f"💤 <b>АФК</b> ({idle} мин)"
             else:
-                afk_str = f"🟢 <b>Активен</b> ({idle} мин назад)"
+                afk_str = f"🟢 <b>Активен</b> ({idle} мин)"
 
             lines.append(
                 f"<b>#{idx}</b> [<code>{short_id}</code>] (v{data.get('version', '?')})\n"
+                f" • 🔐 <b>TPM:</b> <code>{tpm if tpm else 'N/A'}</code>\n"
                 f" • Игра: {game_str}\n"
                 f" • Статус: {afk_str}\n"
                 f" • Пинг: {sec_ago} сек назад\n"
+                f" • Забанить: <code>/ban {tpm if tpm else cid}</code>\n"
             )
 
+        return "\n".join(lines), get_main_keyboard()
+
+    elif text.startswith("/ban"):
+        parts = text.split(maxsplit=2)
+        if len(parts) < 2:
+            return "⚠️ Формат команды: <code>/ban &lt;TPM_HWID или ID&gt; [причина]</code>", get_main_keyboard()
+        
+        target = parts[1].strip()
+        reason = parts[2].strip() if len(parts) > 2 else "Заблокировано администратором"
+        
+        banned[target] = {
+            "reason": reason,
+            "banned_at": datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
+            "auto": False
+        }
+        save_stats()
+        return (
+            f"⛔ <b>Устройство успешно заблокировано!</b>\n\n"
+            f"🔑 <b>Ключ/ID:</b> <code>{target}</code>\n"
+            f"📝 <b>Причина:</b> {reason}\n\n"
+            f"При следующем запуске или heartbeat клиент будет принудительно закрыт с сообщением о блокировке.",
+            get_main_keyboard()
+        )
+
+    elif text.startswith("/unban"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            return "⚠️ Формат команды: <code>/unban &lt;TPM_HWID или ID&gt;</code>", get_main_keyboard()
+        
+        target = parts[1].strip()
+        if target in banned:
+            del banned[target]
+            save_stats()
+            return f"✅ <b>Устройство успешно разблокировано:</b> <code>{target}</code>", get_main_keyboard()
+        else:
+            return f"❓ Ключ/ID <code>{target}</code> не найден в списке забаненных.", get_main_keyboard()
+
+    elif text in ["/banned", "🛡 Чёрный список"]:
+        if not banned:
+            return "🛡 <b>Чёрный список пуст.</b> Заблокированных устройств нет.", get_main_keyboard()
+
+        lines = [f"🛡 <b>Список заблокированных устройств ({len(banned)}):</b>\n"]
+        for idx, (target, info) in enumerate(banned.items(), 1):
+            short_k = target[:16] + "..." if len(target) > 16 else target
+            reason = info.get("reason", "Заблокировано")
+            date = info.get("banned_at", "-")
+            auto_str = " (Авто-бан)" if info.get("auto") else ""
+            lines.append(
+                f"<b>#{idx}</b> <code>{target}</code>{auto_str}\n"
+                f" • Причина: {reason}\n"
+                f" • Дата: {date}\n"
+                f" • Разбан: <code>/unban {target}</code>\n"
+            )
         return "\n".join(lines), get_main_keyboard()
 
     elif text in ["/peak", "🔥 Пиковый онлайн"]:
@@ -306,6 +410,7 @@ async def handle_admin_command(text):
         peak = stats_data.get("peak_online", 0)
         total = stats_data.get("total_unique", 0)
         peak_time = stats_data.get("peak_time", "-")
+        banned_cnt = len(banned)
         return (
             f"📊 <b>Сводная статистика RolsTracker:</b>\n\n"
             f"🟢 <b>Текущий онлайн:</b> {s['total']} чел.\n"
@@ -317,8 +422,9 @@ async def handle_admin_command(text):
             f"🖱 <b>Активность за ПК:</b>\n"
             f" • Активны: {s['active_count']}\n"
             f" • АФК (≥15 мин): {s['afk_count']}\n\n"
+            f"🛡 <b>Забанено устройств (TPM):</b> {banned_cnt}\n"
             f"🔥 <b>Пик онлайна:</b> {peak} чел. ({peak_time})\n"
-            f"👤 <b>Всего уникальных пользователей:</b> {total}\n"
+            f"👤 <b>Всего уникальных установок:</b> {total}\n"
             f"⏱ <b>Таймаут неактивности:</b> 3 минуты\n"
             f"🌐 <b>Хост сервера:</b> <code>de-bots5.h1cloud.net:{PORT}</code>",
             get_main_keyboard()
