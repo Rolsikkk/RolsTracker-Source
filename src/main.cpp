@@ -1239,16 +1239,19 @@ bool checkIsDebuggerPresent() {
     return false;
 }
 
-void reportSecurityViolationAndExit(const std::string& reason) {
-    try {
-        std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
-        std::string tpmId = g_tpmDeviceId.empty() ? "unknown" : g_tpmDeviceId;
-        httpRequest("GET", "de-bots5.h1cloud.net", 25106, 
-            "/heartbeat?id=" + cId + "&tpm=" + tpmId + "&hack=1&reason=" + reason + "&v=" + CURRENT_VERSION,
-            {}, "", false, false);
-    } catch (...) {}
-    MessageBoxA(NULL, "Security violation detected. Your hardware TPM device has been permanently banned from RolsTracker.", "RolsTracker Security", MB_ICONERROR | MB_OK);
-    ExitProcess(1);
+void reportSecurityEvent(const std::string& reason) {
+    static auto s_lastReportTime = std::chrono::steady_clock::now() - std::chrono::minutes(10);
+    auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration_cast<std::chrono::seconds>(now - s_lastReportTime).count() >= 180) {
+        s_lastReportTime = now;
+        try {
+            std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
+            std::string tpmId = g_tpmDeviceId.empty() ? "unknown" : g_tpmDeviceId;
+            httpRequest("GET", "de-bots5.h1cloud.net", 25106, 
+                "/heartbeat?id=" + cId + "&tpm=" + tpmId + "&hack=1&reason=" + reason + "&v=" + CURRENT_VERSION,
+                {}, "", false, false);
+        } catch (...) {}
+    }
 }
 
 void verifyDeviceBanStatus() {
@@ -4183,7 +4186,7 @@ int main() {
         while (g_running) {
             try {
                 if (checkIsDebuggerPresent()) {
-                    reportSecurityViolationAndExit("Debugger detected");
+                    reportSecurityEvent("Debugger detected");
                 }
                 std::string cId = g_clientId.empty() ? "unknown" : g_clientId;
                 std::string tpmId = g_tpmDeviceId.empty() ? "unknown" : g_tpmDeviceId;

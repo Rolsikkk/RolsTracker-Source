@@ -880,33 +880,33 @@ async def handle_heartbeat(request: web.Request):
             "time": int(time.time())
         }, status=403)
 
-    # 2. Обработка тревоги о взломе (АВТО-БАН)
+    # 2. Обработка тревоги безопасности (без авто-бана, только оповещение админу)
     if hack:
-        if tpm_id:
-            await ban_device(tpm_id, f"АВТО-БАН: {reason}", is_auto=True, ip=client_ip)
-        if client_id and client_id != "unknown":
-            await ban_device(client_id, f"АВТО-БАН: {reason}", is_auto=True, ip=client_ip)
-
-        logging.critical(f"🚨 АВТО-БАН СРАБОТАЛ! TPM: {tpm_id}, ID: {client_id}, Причина: {reason}")
+        logging.warning(f"⚠️ СРАБОТКА БЕЗОПАСНОСТИ! TPM: {tpm_id}, ID: {client_id}, Причина: {reason}")
         if ADMIN_ID and bot_instance:
             now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+            target_to_ban = tpm_id if tpm_id else client_id
+            target_key = create_callback_target(target_to_ban)
+            short_target = target_to_ban[:8] + "..." if len(target_to_ban) > 8 else target_to_ban
+
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"⛔ Забанить TPM ({short_target})", callback_data=f"ab:{target_key}")],
+                [InlineKeyboardButton(text="👥 Все пользователи (TPM)", callback_data="p:0")]
+            ])
+
             asyncio.create_task(bot_instance.send_message(
                 ADMIN_ID,
-                f"🚨 <b>ОБНАРУЖЕНА ПОПЫТКА ВЗЛОМА!</b>\n\n"
-                f"🛡 <b>Устройство навсегда заблокировано в аппаратном TPM!</b>\n\n"
+                f"⚠️ <b>ОБНАРУЖЕНА СРАБОТКА БЕЗОПАСНОСТИ!</b>\n\n"
                 f"<blockquote>"
                 f"🔑 <b>TPM HWID:</b> <code>{tpm_id if tpm_id else 'N/A'}</code>\n"
                 f"👤 <b>Client ID:</b> <code>{client_id}</code>\n"
-                f"⚠️ <b>Причина:</b> <i>{reason}</i>\n"
-                f"🌐 <b>IP:</b> <code>{client_ip}</code>\n"
+                f"⚠️ <b>Сработка:</b> <i>{reason}</i>\n"
+                f"🌐 <b>IP адрес:</b> <code>{client_ip}</code>\n"
                 f"⏰ <b>Время:</b> {now_str}"
-                f"</blockquote>"
+                f"</blockquote>\n"
+                f"<i>Автоматический бан отключён. Вы можете заблокировать нарушителя кнопкой ниже:</i>",
+                reply_markup=kb
             ))
-        return web.json_response({
-            "status": "banned",
-            "reason": f"АВТО-БАН: {reason}",
-            "time": int(time.time())
-        }, status=403)
 
     # 3. Регистрация сессии нормального клиента (ключ = уникальный TPM HWID)
     device_key = tpm_id if (tpm_id and tpm_id != "unknown") else client_id
