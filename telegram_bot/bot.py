@@ -4,14 +4,14 @@ import os
 import sqlite3
 import time
 from datetime import datetime
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Set, Tuple
 
 from aiohttp import web
 
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, Command
 from aiogram.types import (
     Message, 
     CallbackQuery, 
@@ -32,7 +32,7 @@ PORT = int(os.getenv("PORT", "25106"))
 DB_PATH = "tracker.db"
 
 # ==========================================
-# ИНИЦИАЛИЗАЦИЯ И РАБОТА С БАЗОЙ SQLITE (СТАНДАРТНАЯ БИБЛИОТЕКА PYTHON)
+# РАБОТА С БАЗОЙ ДАННЫХ SQLITE
 # ==========================================
 def db_query(query: str, params: tuple = (), fetch: str = "none") -> Any:
     """Синхронный вызов к SQLite, безопасный для работы в asyncio.to_thread"""
@@ -51,8 +51,6 @@ def db_query(query: str, params: tuple = (), fetch: str = "none") -> Any:
         return res
 
 async def init_db():
-    global ADMIN_ID
-
     def _init():
         with sqlite3.connect(DB_PATH) as conn:
             c = conn.cursor()
@@ -92,13 +90,8 @@ async def init_db():
 
     await asyncio.to_thread(_init)
 
-    # Загрузка владельца из SQLite
-    saved_admin_str = await get_setting("admin_id", "0")
-    if saved_admin_str.isdigit():
-        saved_admin = int(saved_admin_str)
-        if saved_admin != 0 and ADMIN_ID == 0:
-            ADMIN_ID = saved_admin
-            logging.info(f"Загружен владелец бота из SQLite: ID {ADMIN_ID}")
+    # Фиксируем владельца в SQLite
+    await set_setting("admin_id", str(ADMIN_ID))
 
     # Миграция из stats.json если он есть, а БД новая
     if os.path.exists("stats.json"):
@@ -107,10 +100,6 @@ async def init_db():
             with open("stats.json", "r", encoding="utf-8") as f:
                 old_stats = json.load(f)
                 
-            if ADMIN_ID == 0 and old_stats.get("admin_id"):
-                ADMIN_ID = int(old_stats["admin_id"])
-                await set_setting("admin_id", str(ADMIN_ID))
-
             old_peak = old_stats.get("peak_online", 0)
             cur_peak = await get_setting("peak_online", "")
             if not cur_peak and old_peak > 0:
@@ -172,6 +161,10 @@ async def get_all_banned() -> List[Dict[str, Any]]:
     )
     return [{"target_id": r[0], "reason": r[1], "banned_at": r[2], "is_auto": bool(r[3]), "ip": r[4]} for r in (rows or [])]
 
+async def get_banned_ids_set() -> Set[str]:
+    rows = await asyncio.to_thread(db_query, "SELECT target_id FROM banned_devices", (), "all")
+    return {r[0] for r in (rows or [])}
+
 async def register_device(tpm_hwid: str, client_id: str, ip: str, version: str):
     if not tpm_hwid and not client_id:
         return
@@ -191,6 +184,25 @@ async def register_device(tpm_hwid: str, client_id: str, ip: str, version: str):
         (primary_key, client_id, now, now, ip, version)
     )
 
+async def get_all_devices() -> List[Dict[str, Any]]:
+    rows = await asyncio.to_thread(
+        db_query,
+        "SELECT tpm_hwid, client_id, first_seen, last_seen, ip, version FROM devices ORDER BY last_seen DESC",
+        (),
+        "all"
+    )
+    res = []
+    for r in (rows or []):
+        res.append({
+            "tpm_hwid": r[0],
+            "client_id": r[1],
+            "first_seen": r[2],
+            "last_seen": r[3],
+            "ip": r[4],
+            "version": r[5]
+        })
+    return res
+
 async def get_total_unique_devices() -> int:
     row = await asyncio.to_thread(db_query, "SELECT COUNT(*) FROM devices", (), "one")
     return row[0] if row else 0
@@ -206,8 +218,8 @@ def create_callback_target(full_target: str) -> str:
     key = str(callback_counter)
     callback_counter += 1
     callback_targets[key] = full_target
-    if len(callback_targets) > 2000:
-        for k in list(callback_targets.keys())[:500]:
+    if len(callback_targets) > 3000:
+        for k in list(callback_targets.keys())[:1000]:
             callback_targets.pop(k, None)
     return key
 
@@ -255,14 +267,129 @@ def get_summary_stats(timeout_sec: int = 180) -> Dict[str, Any]:
     }
 
 # ==========================================
-# КЛАВИАТУРЫ AIOGRAM
+# ГЕНЕРАТОР СПИСКА ВСЕХ ПОЛЬЗОВАТЕЛЕЙ (ПАГИНАЦИЯ)
+# ==========================================
+PAGE_SIZE = 4
+
+async def build_all_users_view(page: int = 0) -> Tuple[str, InlineKeyboardMarkup]:
+    devices = await get_all_devices()
+    banned_ids = await get_banned_ids_set()
+    total_users = len(devices)
+
+    if total_users == 0:
+        text = "📭 <b>В базе данных SQLite пока нет зарегистрированных устройств.</b>\nКак только пользователи запустят программу, они появятся здесь."
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 Обновить", callback_data="p:0")]
+        ])
+        return text, kb
+
+    max_page = (total_users - 1) // PAGE_SIZE
+    page = max(0, min(page, max_page))
+    start_idx = page * PAGE_SIZE
+    page_devices = devices[start_idx:start_idx + PAGE_SIZE]
+
+    now = time.time()
+    lines = [
+        f"👥 <b>ВСЕ ПОЛЬЗОВАТЕЛИ ROLSTRACKER ({total_users})</b>",
+        f"<i>Страница {page + 1} из {max_page + 1}</i>\n"
+    ]
+    
+    kb_rows = []
+
+    for idx, dev in enumerate(page_devices, start=start_idx + 1):
+        cid = dev.get("client_id", "")
+        tpm = dev.get("tpm_hwid", "")
+        short_cid = cid[:8] + "..." if len(cid) > 8 else (cid if cid else "N/A")
+        version = dev.get("version", "?")
+
+        # Проверка бана
+        is_ban = (tpm and tpm in banned_ids) or (cid and cid in banned_ids)
+        ban_badge = "⛔ <b>ЗАБАНЕН</b>" if is_ban else "🟢 <b>Доступ открыт</b>"
+
+        # Проверка онлайна
+        active_info = active_clients.get(cid) or (active_clients.get(tpm) if tpm else None)
+        is_online = active_info and (now - active_info.get("last_seen", 0) < 180)
+
+        if is_online:
+            sec_ago = int(now - active_info.get("last_seen", now))
+            if active_info.get("valorant"):
+                phase = active_info.get("phase", "menu")
+                if phase == "coregame":
+                    game_str = "⚔️ В матче Valorant"
+                elif phase == "pregame":
+                    game_str = "🎯 Выбор агента"
+                else:
+                    game_str = "🏠 В лобби Valorant"
+            else:
+                game_str = "❌ Игра закрыта (только трекер)"
+
+            idle = active_info.get("idle_min", 0)
+            afk_str = f"💤 <b>АФК</b> ({idle} мин)" if active_info.get("afk") else f"🟢 <b>Активен</b> ({idle} мин)"
+
+            net_status = (
+                f"• 🌐 <b>Статус:</b> 🟢 <b>ОНЛАЙН</b> (пинг {sec_ago}с назад)\n"
+                f"• 🎮 <b>Игра:</b> {game_str}\n"
+                f"• 🖱 <b>Мышь:</b> {afk_str}"
+            )
+        else:
+            last_seen = dev.get("last_seen", 0)
+            if last_seen > 0:
+                last_dt = datetime.fromtimestamp(last_seen).strftime("%d.%m.%Y %H:%M")
+                diff_min = int((now - last_seen) / 60)
+                if diff_min < 60:
+                    time_ago = f"{diff_min} мин назад"
+                elif diff_min < 1440:
+                    time_ago = f"{diff_min // 60} ч назад"
+                else:
+                    time_ago = f"{diff_min // 1440} дн назад"
+                offline_time = f"{last_dt} (<i>{time_ago}</i>)"
+            else:
+                offline_time = "Неизвестно"
+
+            net_status = (
+                f"• 🌐 <b>Статус:</b> ⚪ <b>ОФЛАЙН</b>\n"
+                f"• 🕒 <b>Был в сети:</b> {offline_time}"
+            )
+
+        tpm_code_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует</i>"
+        target_to_act = tpm if tpm else cid
+        target_key = create_callback_target(target_to_act)
+
+        lines.append(
+            f"<b>#{idx}</b> [<code>{short_cid}</code>] (v{version}) | {ban_badge}\n"
+            f"• 🔐 <b>TPM HWID:</b> {tpm_code_display}\n"
+            f"{net_status}\n"
+        )
+
+        # Кнопка действия (Забанить / Разбанить)
+        if is_ban:
+            kb_rows.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_cid})", callback_data=f"ub:{target_key}")])
+        else:
+            kb_rows.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_cid})", callback_data=f"ab:{target_key}")])
+
+    # Кнопки навигации по страницам
+    nav_row = []
+    if page > 0:
+        nav_row.append(InlineKeyboardButton(text="⬅️ Назад", callback_data=f"p:{page - 1}"))
+    nav_row.append(InlineKeyboardButton(text=f"📄 {page + 1}/{max_page + 1}", callback_data="noop"))
+    if page < max_page:
+        nav_row.append(InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"p:{page + 1}"))
+
+    kb_rows.append(nav_row)
+    kb_rows.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data=f"p:{page}")])
+
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+# ==========================================
+# ГЛАВНАЯ КЛАВИАТУРА МЕНЮ
 # ==========================================
 def get_main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="👥 Онлайн сейчас"), KeyboardButton(text="🎮 Статус пользователей")],
-            [KeyboardButton(text="🛡 Чёрный список"), KeyboardButton(text="🔥 Пиковый онлайн")],
-            [KeyboardButton(text="📊 Полная статистика"), KeyboardButton(text="🔄 Сбросить пик")]
+            [KeyboardButton(text="👥 Все пользователи (TPM)"), KeyboardButton(text="🟢 Онлайн сейчас")],
+            [KeyboardButton(text="🎮 Статус в игре"), KeyboardButton(text="🛡 Чёрный список")],
+            [KeyboardButton(text="🔥 Пиковый онлайн"), KeyboardButton(text="📊 Полная статистика")],
+            [KeyboardButton(text="🔄 Сбросить пик")]
         ],
         resize_keyboard=True
     )
@@ -273,12 +400,12 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
 router = Router()
 
 # ==========================================
-# ЗАЩИТА: ДОСТУП ТОЛЬКО ДЛЯ ВЛАДЕЛЬЦА (ID 8418841665)
+# ЗАЩИТА: ДОСТУП СТРОГО ДЛЯ ВЛАДЕЛЬЦА (ID 8418841665)
 # ==========================================
 @router.message.outer_middleware()
 async def admin_only_message_middleware(handler, event: Message, data):
     if not event.from_user or event.from_user.id != ADMIN_ID:
-        logging.warning(f"Попытка несанкционированного доступа от User ID {event.from_user.id if event.from_user else 'unknown'}")
+        logging.warning(f"Попытка доступа от неизвестного Telegram ID {event.from_user.id if event.from_user else 'unknown'}")
         await event.answer("⛔ <b>Доступ запрещён.</b> Этот бот работает в приватном режиме только для владельца.")
         return
     return await handler(event, data)
@@ -286,32 +413,39 @@ async def admin_only_message_middleware(handler, event: Message, data):
 @router.callback_query.outer_middleware()
 async def admin_only_callback_middleware(handler, event: CallbackQuery, data):
     if not event.from_user or event.from_user.id != ADMIN_ID:
-        logging.warning(f"Попытка клика инлайн-кнопки от User ID {event.from_user.id if event.from_user else 'unknown'}")
+        logging.warning(f"Попытка клика кнопки от неизвестного Telegram ID {event.from_user.id if event.from_user else 'unknown'}")
         await event.answer("⛔ Доступ запрещён.", show_alert=True)
         return
     return await handler(event, data)
 
 @router.message(CommandStart())
 async def cmd_start(message: Message):
+    total_users = await get_total_unique_devices()
+    banned_cnt = len(await get_all_banned())
+    online_cnt = get_current_online()
+
     await message.answer(
-        f"👋 <b>Панель управления RolsTracker</b>\n\n"
+        f"👋 <b>Панель управления и защиты RolsTracker</b>\n\n"
         f"👑 <b>Владелец бота:</b> <code>{ADMIN_ID}</code>\n"
         f"🔒 <b>Режим доступа:</b> Закрытый (только для вас)\n\n"
+        f"<blockquote>"
+        f"🟢 <b>Онлайн сейчас:</b> <code>{online_cnt}</code> чел.\n"
+        f"👥 <b>Всего устройств в базе:</b> <code>{total_users}</code>\n"
+        f"🛡 <b>Забанено устройств (TPM):</b> <code>{banned_cnt}</code>"
+        f"</blockquote>\n"
         f"🔐 <b>Аппаратная классификация TPM 2.0</b>:\n"
-        f"Каждое устройство однозначно определяется по неэкспортируемому аппаратному ключу чипа TPM.\n\n"
-        f"🛡 <b>Защита и бан-система</b>:\n"
-        f"• Авто-бан при обнаружении отладчиков (x64dbg, Cheat Engine и др.)\n"
-        f"• Ручной бан нарушителей по TPM HWID или Client ID\n"
-        f"• Мониторинг онлайна Valorant и активности мыши (АФК ≥ 15 мин)\n\n"
-        f"Используйте кнопки меню ниже 👇",
+        f"Каждое устройство однозначно определяется по аппаратному неэкспортируемому ключу чипа материнской платы.\n\n"
+        f"Нажмите <b>«👥 Все пользователи (TPM)»</b>, чтобы просмотреть всех клиентов с их ключами и статусами 👇",
         reply_markup=get_main_keyboard()
     )
 
-@router.message(F.text.in_(["👥 Онлайн сейчас", "/online"]))
+@router.message(F.text.in_(["👥 Все пользователи (TPM)", "👥 Все пользователи", "/users", "/all_users"]))
+async def cmd_all_users(message: Message):
+    text, kb = await build_all_users_view(page=0)
+    await message.answer(text, reply_markup=kb)
+
+@router.message(F.text.in_(["🟢 Онлайн сейчас", "/online"]))
 async def cmd_online(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-        
     s = get_summary_stats()
     peak = int(await get_setting("peak_online", "0"))
     peak_time = await get_setting("peak_time", "-")
@@ -340,28 +474,29 @@ async def cmd_online(message: Message):
         f"<blockquote>"
         f"🔥 <b>Рекордный пик:</b> <code>{peak}</code> чел. (<i>{peak_time}</i>)\n"
         f"🛡 <b>Забанено устройств:</b> <code>{len(banned_list)}</code>\n"
-        f"🌍 <b>Всего устройств в базе:</b> <code>{total_devices}</code>"
+        f"🌍 <b>Всего устройств в SQLite:</b> <code>{total_devices}</code>"
         f"</blockquote>"
     )
     
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔄 Обновить онлайн", callback_data="refresh_online")],
-        [InlineKeyboardButton(text="🎮 Список пользователей", callback_data="view_users")]
+        [InlineKeyboardButton(text="👥 Все пользователи (TPM)", callback_data="p:0")]
     ])
     await message.answer(text, reply_markup=kb)
 
-@router.message(F.text.in_(["🎮 Статус пользователей", "/users"]))
-async def cmd_users(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
+@router.message(F.text.in_(["🎮 Статус в игре", "🎮 Статус пользователей", "/game"]))
+async def cmd_game_status(message: Message):
     active = get_active_list()
     if not active:
-        await message.answer("📭 <b>В данный момент активных клиентов нет.</b>", reply_markup=get_main_keyboard())
+        await message.answer(
+            "📭 <b>Сейчас нет активных клиентов в сети.</b>\n"
+            "Вы можете просмотреть всех зарегистрированных пользователей по кнопке <b>«👥 Все пользователи (TPM)»</b>.",
+            reply_markup=get_main_keyboard()
+        )
         return
 
     now = time.time()
-    lines = [f"🎮 <b>АКТИВНЫЕ КЛИЕНТЫ ({len(active)}):</b>\n"]
+    lines = [f"🎮 <b>КЛИЕНТЫ ОНЛАЙН ПРЯМО СЕЙЧАС ({len(active)}):</b>\n"]
     kb_buttons = []
 
     for idx, (cid, data) in enumerate(active, 1):
@@ -372,17 +507,16 @@ async def cmd_users(message: Message):
         if data.get("valorant"):
             phase = data.get("phase", "menu")
             if phase == "coregame":
-                game_str = "⚔️ В матче"
+                game_str = "⚔️ В матче Valorant"
             elif phase == "pregame":
                 game_str = "🎯 Выбор агента"
             else:
-                game_str = "🏠 В лобби"
+                game_str = "🏠 В лобби Valorant"
         else:
-            game_str = "❌ Не запущен"
+            game_str = "❌ Игра закрыта"
 
         idle = data.get("idle_min", 0)
         afk_str = f"💤 <b>АФК</b> ({idle} мин)" if data.get("afk") else f"🟢 <b>Активен</b> ({idle} мин)"
-
         tpm_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует</i>"
         target_to_ban = tpm if tpm else cid
         target_key = create_callback_target(target_to_ban)
@@ -396,14 +530,11 @@ async def cmd_users(message: Message):
         )
         kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ab:{target_key}")])
 
-    kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_users")])
+    kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить статус", callback_data="refresh_game")])
     await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_buttons))
 
 @router.message(F.text.startswith("/ban"))
 async def cmd_ban(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
     parts = message.text.split(maxsplit=2)
     if len(parts) < 2:
         await message.answer("⚠️ <b>Использование:</b> <code>/ban &lt;TPM_HWID или ID&gt; [причина]</code>")
@@ -425,9 +556,6 @@ async def cmd_ban(message: Message):
 
 @router.message(F.text.startswith("/unban"))
 async def cmd_unban(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
         await message.answer("⚠️ <b>Использование:</b> <code>/unban &lt;TPM_HWID или ID&gt;</code>")
@@ -442,9 +570,6 @@ async def cmd_unban(message: Message):
 
 @router.message(F.text.in_(["🛡 Чёрный список", "/banned"]))
 async def cmd_banned(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
     banned_list = await get_all_banned()
     if not banned_list:
         await message.answer("🛡 <b>Чёрный список пуст.</b> Заблокированных устройств нет.")
@@ -456,13 +581,13 @@ async def cmd_banned(message: Message):
     for idx, item in enumerate(banned_list, 1):
         target = item["target_id"]
         short_t = target[:16] + "..." if len(target) > 16 else target
+        target_key = create_callback_target(target)
         auto_badge = " [🚨 АВТО-БАН]" if item["is_auto"] else ""
         lines.append(
             f"<b>#{idx}</b> <code>{target}</code>{auto_badge}\n"
             f" • 📝 Причина: <i>{item['reason']}</i>\n"
             f" • ⏰ Дата: {item['banned_at']}\n"
         )
-        target_key = create_callback_target(target)
         kb_buttons.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_t})", callback_data=f"ub:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_banned")])
@@ -470,9 +595,6 @@ async def cmd_banned(message: Message):
 
 @router.message(F.text.in_(["🔥 Пиковый онлайн", "/peak"]))
 async def cmd_peak(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
     peak = await get_setting("peak_online", "0")
     peak_time = await get_setting("peak_time", "Не зафиксирован")
     
@@ -487,9 +609,6 @@ async def cmd_peak(message: Message):
 
 @router.message(F.text.in_(["📊 Полная статистика", "/stats"]))
 async def cmd_stats(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
     s = get_summary_stats()
     peak = await get_setting("peak_online", "0")
     peak_time = await get_setting("peak_time", "-")
@@ -518,9 +637,6 @@ async def cmd_stats(message: Message):
 
 @router.message(F.text.in_(["🔄 Сбросить пик", "/reset_peak"]))
 async def cmd_reset_peak(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
     current = get_current_online()
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
     await set_setting("peak_online", str(current))
@@ -529,8 +645,23 @@ async def cmd_reset_peak(message: Message):
     await message.answer(f"✅ <b>Рекорд онлайна сброшен!</b>\nНовый пик: <b>{current}</b> чел. (<i>{now_str}</i>)")
 
 # ==========================================
-# ОБРАБОТКА ИНЛАЙН КНОПОК (CALLBACK QUERIES)
+# ОБРАБОТКА ИНЛАЙН КНОПОК
 # ==========================================
+@router.callback_query(F.data.startswith("p:"))
+async def cb_paginate_users(callback: CallbackQuery):
+    page_str = callback.data.split(":", 1)[1]
+    page = int(page_str) if page_str.isdigit() else 0
+    text, kb = await build_all_users_view(page=page)
+    try:
+        await callback.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        pass
+    await callback.answer()
+
+@router.callback_query(F.data == "noop")
+async def cb_noop(callback: CallbackQuery):
+    await callback.answer()
+
 @router.callback_query(F.data == "refresh_online")
 async def cb_refresh_online(callback: CallbackQuery):
     s = get_summary_stats()
@@ -567,23 +698,34 @@ async def cb_refresh_online(callback: CallbackQuery):
     
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔄 Обновить онлайн", callback_data="refresh_online")],
-        [InlineKeyboardButton(text="🎮 Список пользователей", callback_data="view_users")]
+        [InlineKeyboardButton(text="👥 Все пользователи (TPM)", callback_data="p:0")]
     ])
     try:
         await callback.message.edit_text(text, reply_markup=kb)
     except Exception:
         pass
-    await callback.answer("Данные обновлены")
+    await callback.answer("Данные онлайна обновлены")
 
-@router.callback_query(F.data.in_(["view_users", "refresh_users"]))
-async def cb_users(callback: CallbackQuery):
+@router.callback_query(F.data == "refresh_game")
+async def cb_refresh_game(callback: CallbackQuery):
     active = get_active_list()
     if not active:
-        await callback.answer("Активных клиентов нет", show_alert=True)
+        try:
+            await callback.message.edit_text(
+                "📭 <b>Сейчас нет активных клиентов в сети.</b>\n"
+                "Вы можете просмотреть всех пользователей по кнопке <b>«👥 Все пользователи (TPM)»</b>.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="👥 Все пользователи (TPM)", callback_data="p:0")],
+                    [InlineKeyboardButton(text="🔄 Проверить снова", callback_data="refresh_game")]
+                ])
+            )
+        except Exception:
+            pass
+        await callback.answer("Нет активных пользователей")
         return
 
     now = time.time()
-    lines = [f"🎮 <b>АКТИВНЫЕ КЛИЕНТЫ ({len(active)}):</b>\n"]
+    lines = [f"🎮 <b>КЛИЕНТЫ ОНЛАЙН ПРЯМО СЕЙЧАС ({len(active)}):</b>\n"]
     kb_buttons = []
 
     for idx, (cid, data) in enumerate(active, 1):
@@ -594,13 +736,13 @@ async def cb_users(callback: CallbackQuery):
         if data.get("valorant"):
             phase = data.get("phase", "menu")
             if phase == "coregame":
-                game_str = "⚔️ В матче"
+                game_str = "⚔️ В матче Valorant"
             elif phase == "pregame":
                 game_str = "🎯 Выбор агента"
             else:
-                game_str = "🏠 В лобби"
+                game_str = "🏠 В лобби Valorant"
         else:
-            game_str = "❌ Не запущен"
+            game_str = "❌ Игра закрыта"
 
         idle = data.get("idle_min", 0)
         afk_str = f"💤 <b>АФК</b> ({idle} мин)" if data.get("afk") else f"🟢 <b>Активен</b> ({idle} мин)"
@@ -617,12 +759,12 @@ async def cb_users(callback: CallbackQuery):
         )
         kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ab:{target_key}")])
 
-    kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_users")])
+    kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить статус", callback_data="refresh_game")])
     try:
         await callback.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_buttons))
     except Exception:
         pass
-    await callback.answer("Список пользователей обновлён")
+    await callback.answer("Статус игры обновлён")
 
 @router.callback_query(F.data.startswith("ab:"))
 async def cb_ask_ban(callback: CallbackQuery):
@@ -632,11 +774,11 @@ async def cb_ask_ban(callback: CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="✅ Да, забанить", callback_data=f"cb:{confirm_key}"),
-            InlineKeyboardButton(text="❌ Отмена", callback_data="refresh_users")
+            InlineKeyboardButton(text="❌ Отмена", callback_data="p:0")
         ]
     ])
     await callback.message.answer(
-        f"❓ <b>Подтверждение блокировки</b>\n\nВы действительно хотите забанить устройство:\n<code>{target}</code>?",
+        f"❓ <b>Подтверждение блокировки</b>\n\nВы действительно хотите навсегда забанить устройство:\n<code>{target}</code>?",
         reply_markup=kb
     )
     await callback.answer()
@@ -662,7 +804,7 @@ async def cb_refresh_banned(callback: CallbackQuery):
     banned_list = await get_all_banned()
     if not banned_list:
         try:
-            await callback.message.edit_text("🛡 <b>Чёрный список пуст.</b>")
+            await callback.message.edit_text("🛡 <b>Чёрный список пуст.</b> Заблокированных устройств нет.")
         except Exception:
             pass
         await callback.answer("Список пуст")
@@ -770,7 +912,7 @@ async def handle_heartbeat(request: web.Request):
             "ip": client_ip
         }
 
-        # Регистрация устройства в SQLite
+        # Регистрация устройства в постоянной таблице SQLite
         asyncio.create_task(register_device(tpm_id, client_id, client_ip, version))
 
         # Проверка и фиксация рекорда онлайна
@@ -805,7 +947,7 @@ async def handle_index(request: web.Request):
     total_devices = await get_total_unique_devices()
     return web.Response(
         text=(
-            f"RolsTracker Telemetry & TPM Security Server (aiogram + SQLite)\n"
+            f"RolsTracker Telemetry & TPM Security Server (aiogram 3 + SQLite)\n"
             f"Current Online: {s['total']} | Peak: {peak}\n"
             f"Valorant Running: {s['val_running']} | Closed: {s['val_closed']}\n"
             f"Active: {s['active_count']} | AFK: {s['afk_count']}\n"
