@@ -196,6 +196,22 @@ async def get_total_unique_devices() -> int:
     return row[0] if row else 0
 
 # ==========================================
+# КЭШ ДЛЯ ИНЛАЙН КНОПОК (ЛИМИТ TELEGRAM CALLBACK_DATA = 64 БАЙТА)
+# ==========================================
+callback_targets: Dict[str, str] = {}
+callback_counter: int = 1
+
+def create_callback_target(full_target: str) -> str:
+    global callback_counter
+    key = str(callback_counter)
+    callback_counter += 1
+    callback_targets[key] = full_target
+    if len(callback_targets) > 2000:
+        for k in list(callback_targets.keys())[:500]:
+            callback_targets.pop(k, None)
+    return key
+
+# ==========================================
 # ОПЕРАТИВНАЯ ПАМЯТЬ ОНЛАЙНА
 # ==========================================
 active_clients: Dict[str, Dict[str, Any]] = {}
@@ -369,6 +385,7 @@ async def cmd_users(message: Message):
 
         tpm_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует</i>"
         target_to_ban = tpm if tpm else cid
+        target_key = create_callback_target(target_to_ban)
 
         lines.append(
             f"<b>#{idx}</b> [<code>{short_id}</code>] (v{data.get('version', '?')})\n"
@@ -377,7 +394,7 @@ async def cmd_users(message: Message):
             f" • 🖱 Мышь: {afk_str}\n"
             f" • 📡 Пинг: <i>{sec_ago} сек назад</i>\n"
         )
-        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ask_ban:{target_to_ban}")])
+        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ab:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_users")])
     await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_buttons))
@@ -445,7 +462,8 @@ async def cmd_banned(message: Message):
             f" • 📝 Причина: <i>{item['reason']}</i>\n"
             f" • ⏰ Дата: {item['banned_at']}\n"
         )
-        kb_buttons.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_t})", callback_data=f"unban:{target}")])
+        target_key = create_callback_target(target)
+        kb_buttons.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_t})", callback_data=f"ub:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_banned")])
     await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_buttons))
@@ -588,6 +606,7 @@ async def cb_users(callback: CallbackQuery):
         afk_str = f"💤 <b>АФК</b> ({idle} мин)" if data.get("afk") else f"🟢 <b>Активен</b> ({idle} мин)"
         tpm_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует</i>"
         target_to_ban = tpm if tpm else cid
+        target_key = create_callback_target(target_to_ban)
 
         lines.append(
             f"<b>#{idx}</b> [<code>{short_id}</code>] (v{data.get('version', '?')})\n"
@@ -596,7 +615,7 @@ async def cb_users(callback: CallbackQuery):
             f" • 🖱 Мышь: {afk_str}\n"
             f" • 📡 Пинг: <i>{sec_ago} сек назад</i>\n"
         )
-        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ask_ban:{target_to_ban}")])
+        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ab:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_users")])
     try:
@@ -605,12 +624,14 @@ async def cb_users(callback: CallbackQuery):
         pass
     await callback.answer("Список пользователей обновлён")
 
-@router.callback_query(F.data.startswith("ask_ban:"))
+@router.callback_query(F.data.startswith("ab:"))
 async def cb_ask_ban(callback: CallbackQuery):
-    target = callback.data.split(":", 1)[1]
+    key = callback.data.split(":", 1)[1]
+    target = callback_targets.get(key, key)
+    confirm_key = create_callback_target(target)
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="✅ Да, забанить", callback_data=f"confirm_ban:{target}"),
+            InlineKeyboardButton(text="✅ Да, забанить", callback_data=f"cb:{confirm_key}"),
             InlineKeyboardButton(text="❌ Отмена", callback_data="refresh_users")
         ]
     ])
@@ -620,16 +641,18 @@ async def cb_ask_ban(callback: CallbackQuery):
     )
     await callback.answer()
 
-@router.callback_query(F.data.startswith("confirm_ban:"))
+@router.callback_query(F.data.startswith("cb:"))
 async def cb_confirm_ban(callback: CallbackQuery):
-    target = callback.data.split(":", 1)[1]
+    key = callback.data.split(":", 1)[1]
+    target = callback_targets.get(key, key)
     await ban_device(target, "Заблокировано администратором через Telegram", is_auto=False)
     await callback.message.edit_text(f"⛔ <b>Устройство успешно заблокировано:</b>\n<code>{target}</code>")
     await callback.answer("Устройство забанено!")
 
-@router.callback_query(F.data.startswith("unban:"))
+@router.callback_query(F.data.startswith("ub:"))
 async def cb_unban(callback: CallbackQuery):
-    target = callback.data.split(":", 1)[1]
+    key = callback.data.split(":", 1)[1]
+    target = callback_targets.get(key, key)
     await unban_device(target)
     await callback.message.answer(f"✅ <b>Устройство разблокировано:</b>\n<code>{target}</code>")
     await callback.answer("Разблокировано")
@@ -651,13 +674,14 @@ async def cb_refresh_banned(callback: CallbackQuery):
     for idx, item in enumerate(banned_list, 1):
         target = item["target_id"]
         short_t = target[:16] + "..." if len(target) > 16 else target
+        target_key = create_callback_target(target)
         auto_badge = " [🚨 АВТО-БАН]" if item["is_auto"] else ""
         lines.append(
             f"<b>#{idx}</b> <code>{target}</code>{auto_badge}\n"
             f" • 📝 Причина: <i>{item['reason']}</i>\n"
             f" • ⏰ Дата: {item['banned_at']}\n"
         )
-        kb_buttons.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_t})", callback_data=f"unban:{target}")])
+        kb_buttons.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_t})", callback_data=f"ub:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_banned")])
     try:
