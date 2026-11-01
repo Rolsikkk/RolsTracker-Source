@@ -352,20 +352,22 @@ async def build_all_users_view(page: int = 0) -> Tuple[str, InlineKeyboardMarkup
             )
 
         tpm_code_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует</i>"
+        short_tpm = tpm[:8] + "..." if len(tpm) > 8 else (tpm if tpm else "N/A")
+        v_clean = version if str(version).startswith("v") else f"v{version}"
         target_to_act = tpm if tpm else cid
         target_key = create_callback_target(target_to_act)
 
         lines.append(
-            f"<b>#{idx}</b> [<code>{short_cid}</code>] (v{version}) | {ban_badge}\n"
+            f"<b>#{idx}</b> ({v_clean}) | {ban_badge}\n"
             f"• 🔐 <b>TPM HWID:</b> {tpm_code_display}\n"
             f"{net_status}\n"
         )
 
-        # Кнопка действия (Забанить / Разбанить)
+        # Кнопка действия (Забанить / Разбанить) по TPM HWID
         if is_ban:
-            kb_rows.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_cid})", callback_data=f"ub:{target_key}")])
+            kb_rows.append([InlineKeyboardButton(text=f"🔓 Разбанить #{idx} ({short_tpm})", callback_data=f"ub:{target_key}")])
         else:
-            kb_rows.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_cid})", callback_data=f"ab:{target_key}")])
+            kb_rows.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_tpm})", callback_data=f"ab:{target_key}")])
 
     # Кнопки навигации по страницам
     nav_row = []
@@ -521,14 +523,18 @@ async def cmd_game_status(message: Message):
         target_to_ban = tpm if tpm else cid
         target_key = create_callback_target(target_to_ban)
 
+        v_raw = data.get('version', '?')
+        v_clean = v_raw if str(v_raw).startswith("v") else f"v{v_raw}"
+        short_tpm = tpm[:8] + "..." if len(tpm) > 8 else (tpm if tpm else "N/A")
+
         lines.append(
-            f"<b>#{idx}</b> [<code>{short_id}</code>] (v{data.get('version', '?')})\n"
+            f"<b>#{idx}</b> ({v_clean})\n"
             f" • 🔐 <b>TPM HWID:</b> {tpm_display}\n"
             f" • 🎮 Игра: <b>{game_str}</b>\n"
             f" • 🖱 Мышь: {afk_str}\n"
             f" • 📡 Пинг: <i>{sec_ago} сек назад</i>\n"
         )
-        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ab:{target_key}")])
+        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_tpm})", callback_data=f"ab:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить статус", callback_data="refresh_game")])
     await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_buttons))
@@ -750,14 +756,18 @@ async def cb_refresh_game(callback: CallbackQuery):
         target_to_ban = tpm if tpm else cid
         target_key = create_callback_target(target_to_ban)
 
+        v_raw = data.get('version', '?')
+        v_clean = v_raw if str(v_raw).startswith("v") else f"v{v_raw}"
+        short_tpm = tpm[:8] + "..." if len(tpm) > 8 else (tpm if tpm else "N/A")
+
         lines.append(
-            f"<b>#{idx}</b> [<code>{short_id}</code>] (v{data.get('version', '?')})\n"
+            f"<b>#{idx}</b> ({v_clean})\n"
             f" • 🔐 <b>TPM HWID:</b> {tpm_display}\n"
             f" • 🎮 Игра: <b>{game_str}</b>\n"
             f" • 🖱 Мышь: {afk_str}\n"
             f" • 📡 Пинг: <i>{sec_ago} сек назад</i>\n"
         )
-        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ab:{target_key}")])
+        kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_tpm})", callback_data=f"ab:{target_key}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить статус", callback_data="refresh_game")])
     try:
@@ -898,10 +908,11 @@ async def handle_heartbeat(request: web.Request):
             "time": int(time.time())
         }, status=403)
 
-    # 3. Регистрация сессии нормального клиента
-    if client_id and client_id != "unknown":
+    # 3. Регистрация сессии нормального клиента (ключ = уникальный TPM HWID)
+    device_key = tpm_id if (tpm_id and tpm_id != "unknown") else client_id
+    if device_key and device_key != "unknown":
         now = time.time()
-        active_clients[client_id] = {
+        active_clients[device_key] = {
             "last_seen": now,
             "tpm": tpm_id,
             "version": version,
@@ -909,7 +920,8 @@ async def handle_heartbeat(request: web.Request):
             "afk": afk,
             "idle_min": idle_min,
             "phase": phase,
-            "ip": client_ip
+            "ip": client_ip,
+            "client_id": client_id
         }
 
         # Регистрация устройства в постоянной таблице SQLite
