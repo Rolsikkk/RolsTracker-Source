@@ -1,17 +1,17 @@
 import asyncio
 import logging
 import os
+import sqlite3
 import time
 from datetime import datetime
 from typing import Dict, Any, List
 
-import aiosqlite
 from aiohttp import web
 
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart
 from aiogram.types import (
     Message, 
     CallbackQuery, 
@@ -32,151 +32,168 @@ PORT = int(os.getenv("PORT", "25106"))
 DB_PATH = "tracker.db"
 
 # ==========================================
-# ИНИЦИАЛИЗАЦИЯ И РАБОТА С БАЗОЙ ДАННЫХ SQLITE
+# ИНИЦИАЛИЗАЦИЯ И РАБОТА С БАЗОЙ SQLITE (СТАНДАРТНАЯ БИБЛИОТЕКА PYTHON)
 # ==========================================
+def db_query(query: str, params: tuple = (), fetch: str = "none") -> Any:
+    """Синхронный вызов к SQLite, безопасный для работы в asyncio.to_thread"""
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        if fetch == "one":
+            res = cursor.fetchone()
+        elif fetch == "all":
+            res = cursor.fetchall()
+        elif fetch == "rowcount":
+            res = cursor.rowcount
+        else:
+            res = None
+        conn.commit()
+        return res
+
 async def init_db():
     global ADMIN_ID
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-        """)
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS devices (
-                tpm_hwid TEXT PRIMARY KEY,
-                client_id TEXT,
-                first_seen INTEGER,
-                last_seen INTEGER,
-                ip TEXT,
-                version TEXT
-            )
-        """)
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS banned_devices (
-                target_id TEXT PRIMARY KEY,
-                reason TEXT NOT NULL,
-                banned_at TEXT NOT NULL,
-                is_auto INTEGER DEFAULT 0,
-                ip TEXT
-            )
-        """)
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS peak_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                peak_count INTEGER NOT NULL,
-                timestamp TEXT NOT NULL
-            )
-        """)
-        await db.commit()
 
-        # Загрузка настроек
-        async with db.execute("SELECT value FROM settings WHERE key = 'admin_id'") as cursor:
-            row = await cursor.fetchone()
-            if row and row[0].isdigit():
-                saved_admin = int(row[0])
-                if saved_admin != 0 and ADMIN_ID == 0:
-                    ADMIN_ID = saved_admin
-                    logging.info(f"Загружен владелец бота из SQLite: ID {ADMIN_ID}")
+    def _init():
+        with sqlite3.connect(DB_PATH) as conn:
+            c = conn.cursor()
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS devices (
+                    tpm_hwid TEXT PRIMARY KEY,
+                    client_id TEXT,
+                    first_seen INTEGER,
+                    last_seen INTEGER,
+                    ip TEXT,
+                    version TEXT
+                )
+            """)
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS banned_devices (
+                    target_id TEXT PRIMARY KEY,
+                    reason TEXT NOT NULL,
+                    banned_at TEXT NOT NULL,
+                    is_auto INTEGER DEFAULT 0,
+                    ip TEXT
+                )
+            """)
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS peak_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    peak_count INTEGER NOT NULL,
+                    timestamp TEXT NOT NULL
+                )
+            """)
+            conn.commit()
 
-        # Миграция из stats.json если он есть, а БД новая
-        if os.path.exists("stats.json"):
-            try:
-                import json
-                with open("stats.json", "r", encoding="utf-8") as f:
-                    old_stats = json.load(f)
-                    
-                if ADMIN_ID == 0 and old_stats.get("admin_id"):
-                    ADMIN_ID = int(old_stats["admin_id"])
-                    await set_setting("admin_id", str(ADMIN_ID))
+    await asyncio.to_thread(_init)
 
-                old_peak = old_stats.get("peak_online", 0)
-                async with db.execute("SELECT value FROM settings WHERE key = 'peak_online'") as cursor:
-                    if not await cursor.fetchone() and old_peak > 0:
-                        await set_setting("peak_online", str(old_peak))
-                        await set_setting("peak_time", old_stats.get("peak_time", "-"))
+    # Загрузка владельца из SQLite
+    saved_admin_str = await get_setting("admin_id", "0")
+    if saved_admin_str.isdigit():
+        saved_admin = int(saved_admin_str)
+        if saved_admin != 0 and ADMIN_ID == 0:
+            ADMIN_ID = saved_admin
+            logging.info(f"Загружен владелец бота из SQLite: ID {ADMIN_ID}")
 
-                old_banned = old_stats.get("banned_devices", {})
-                for target, info in old_banned.items():
-                    await db.execute("""
-                        INSERT OR IGNORE INTO banned_devices (target_id, reason, banned_at, is_auto, ip)
-                        VALUES (?, ?, ?, ?, ?)
-                    """, (target, info.get("reason", "Заблокировано"), info.get("banned_at", "-"), 1 if info.get("auto") else 0, info.get("ip", "")))
-                await db.commit()
-                logging.info("Успешная миграция данных из stats.json в SQLite tracker.db!")
-            except Exception as e:
-                logging.warning(f"Ошибка миграции stats.json: {e}")
+    # Миграция из stats.json если он есть, а БД новая
+    if os.path.exists("stats.json"):
+        try:
+            import json
+            with open("stats.json", "r", encoding="utf-8") as f:
+                old_stats = json.load(f)
+                
+            if ADMIN_ID == 0 and old_stats.get("admin_id"):
+                ADMIN_ID = int(old_stats["admin_id"])
+                await set_setting("admin_id", str(ADMIN_ID))
+
+            old_peak = old_stats.get("peak_online", 0)
+            cur_peak = await get_setting("peak_online", "")
+            if not cur_peak and old_peak > 0:
+                await set_setting("peak_online", str(old_peak))
+                await set_setting("peak_time", old_stats.get("peak_time", "-"))
+
+            old_banned = old_stats.get("banned_devices", {})
+            for target, info in old_banned.items():
+                await asyncio.to_thread(db_query, """
+                    INSERT OR IGNORE INTO banned_devices (target_id, reason, banned_at, is_auto, ip)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (target, info.get("reason", "Заблокировано"), info.get("banned_at", "-"), 1 if info.get("auto") else 0, info.get("ip", "")))
+            logging.info("Успешная миграция данных из stats.json в SQLite tracker.db!")
+        except Exception as e:
+            logging.warning(f"Ошибка миграции stats.json: {e}")
 
 async def get_setting(key: str, default: str = "") -> str:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT value FROM settings WHERE key = ?", (key,)) as cursor:
-            row = await cursor.fetchone()
-            return row[0] if row else default
+    row = await asyncio.to_thread(db_query, "SELECT value FROM settings WHERE key = ?", (key,), "one")
+    return row[0] if row else default
 
 async def set_setting(key: str, value: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
-        await db.commit()
+    await asyncio.to_thread(db_query, "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
 
 async def is_banned(target_id: str) -> bool:
     if not target_id:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT 1 FROM banned_devices WHERE target_id = ?", (target_id,)) as cursor:
-            return (await cursor.fetchone()) is not None
+    row = await asyncio.to_thread(db_query, "SELECT 1 FROM banned_devices WHERE target_id = ?", (target_id,), "one")
+    return row is not None
 
 async def get_ban_info(target_id: str) -> Dict[str, Any]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT target_id, reason, banned_at, is_auto, ip FROM banned_devices WHERE target_id = ?", (target_id,)) as cursor:
-            row = await cursor.fetchone()
-            if row:
-                return {"target_id": row[0], "reason": row[1], "banned_at": row[2], "is_auto": bool(row[3]), "ip": row[4]}
+    row = await asyncio.to_thread(
+        db_query, 
+        "SELECT target_id, reason, banned_at, is_auto, ip FROM banned_devices WHERE target_id = ?", 
+        (target_id,), 
+        "one"
+    )
+    if row:
+        return {"target_id": row[0], "reason": row[1], "banned_at": row[2], "is_auto": bool(row[3]), "ip": row[4]}
     return {}
 
 async def ban_device(target_id: str, reason: str, is_auto: bool = False, ip: str = ""):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT OR REPLACE INTO banned_devices (target_id, reason, banned_at, is_auto, ip)
-            VALUES (?, ?, ?, ?, ?)
-        """, (target_id, reason, now_str, 1 if is_auto else 0, ip))
-        await db.commit()
+    await asyncio.to_thread(
+        db_query,
+        "INSERT OR REPLACE INTO banned_devices (target_id, reason, banned_at, is_auto, ip) VALUES (?, ?, ?, ?, ?)",
+        (target_id, reason, now_str, 1 if is_auto else 0, ip)
+    )
 
 async def unban_device(target_id: str) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute("DELETE FROM banned_devices WHERE target_id = ?", (target_id,))
-        await db.commit()
-        return cursor.rowcount > 0
+    rc = await asyncio.to_thread(db_query, "DELETE FROM banned_devices WHERE target_id = ?", (target_id,), "rowcount")
+    return rc > 0
 
 async def get_all_banned() -> List[Dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT target_id, reason, banned_at, is_auto, ip FROM banned_devices ORDER BY banned_at DESC") as cursor:
-            rows = await cursor.fetchall()
-            return [{"target_id": r[0], "reason": r[1], "banned_at": r[2], "is_auto": bool(r[3]), "ip": r[4]} for r in rows]
+    rows = await asyncio.to_thread(
+        db_query,
+        "SELECT target_id, reason, banned_at, is_auto, ip FROM banned_devices ORDER BY banned_at DESC",
+        (),
+        "all"
+    )
+    return [{"target_id": r[0], "reason": r[1], "banned_at": r[2], "is_auto": bool(r[3]), "ip": r[4]} for r in (rows or [])]
 
 async def register_device(tpm_hwid: str, client_id: str, ip: str, version: str):
     if not tpm_hwid and not client_id:
         return
     now = int(time.time())
     primary_key = tpm_hwid if tpm_hwid else client_id
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT INTO devices (tpm_hwid, client_id, first_seen, last_seen, ip, version)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(tpm_hwid) DO UPDATE SET
-                client_id = excluded.client_id,
-                last_seen = excluded.last_seen,
-                ip = excluded.ip,
-                version = excluded.version
-        """, (primary_key, client_id, now, now, ip, version))
-        await db.commit()
+    await asyncio.to_thread(
+        db_query,
+        """
+        INSERT INTO devices (tpm_hwid, client_id, first_seen, last_seen, ip, version)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tpm_hwid) DO UPDATE SET
+            client_id = excluded.client_id,
+            last_seen = excluded.last_seen,
+            ip = excluded.ip,
+            version = excluded.version
+        """,
+        (primary_key, client_id, now, now, ip, version)
+    )
 
 async def get_total_unique_devices() -> int:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT COUNT(*) FROM devices") as cursor:
-            row = await cursor.fetchone()
-            return row[0] if row else 0
+    row = await asyncio.to_thread(db_query, "SELECT COUNT(*) FROM devices", (), "one")
+    return row[0] if row else 0
 
 # ==========================================
 # ОПЕРАТИВНАЯ ПАМЯТЬ ОНЛАЙНА
@@ -335,7 +352,6 @@ async def cmd_users(message: Message):
         tpm = data.get("tpm", "")
         sec_ago = int(now - data.get("last_seen", now))
         
-        # Статус игры
         if data.get("valorant"):
             phase = data.get("phase", "menu")
             if phase == "coregame":
@@ -347,11 +363,10 @@ async def cmd_users(message: Message):
         else:
             game_str = "❌ Не запущен"
 
-        # Статус АФК
         idle = data.get("idle_min", 0)
         afk_str = f"💤 <b>АФК</b> ({idle} мин)" if data.get("afk") else f"🟢 <b>Активен</b> ({idle} мин)"
 
-        tpm_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует / Эмулятор</i>"
+        tpm_display = f"<code>{tpm}</code>" if tpm else "<i>Отсутствует</i>"
         target_to_ban = tpm if tpm else cid
 
         lines.append(
@@ -361,7 +376,6 @@ async def cmd_users(message: Message):
             f" • 🖱 Мышь: {afk_str}\n"
             f" • 📡 Пинг: <i>{sec_ago} сек назад</i>\n"
         )
-        # Добавляем инлайн-кнопку бана для каждого клиента
         kb_buttons.append([InlineKeyboardButton(text=f"⛔ Забанить #{idx} ({short_id})", callback_data=f"ask_ban:{target_to_ban}")])
 
     kb_buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="refresh_users")])
@@ -593,7 +607,6 @@ async def cb_users(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("ask_ban:"))
 async def cb_ask_ban(callback: CallbackQuery):
     target = callback.data.split(":", 1)[1]
-    short_t = target[:16] + "..." if len(target) > 16 else target
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="✅ Да, забанить", callback_data=f"confirm_ban:{target}"),
