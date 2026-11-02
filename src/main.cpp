@@ -49,7 +49,7 @@ using json = nlohmann::json;
 #pragma comment(lib, "crypt32.lib")
 
 // Application Version Constant
-const std::string CURRENT_VERSION = "v3.5.9";
+const std::string CURRENT_VERSION = "v3.6.0";
 const std::string GITHUB_REPO     = "Rolsikkk/RolsTraker";
 
 struct PlayerStats {
@@ -936,16 +936,17 @@ void checkAutoUpdate() {
             std::string downloadUrl = j.value("download_url", "");
 
             if (!latestVersion.empty() && isNewerVersion(latestVersion, CURRENT_VERSION) && !downloadUrl.empty()) {
-                std::lock_guard<std::mutex> lk(g_updateMutex);
-                g_updateInfo.available = true;
-                g_updateInfo.latestVersion = latestVersion;
-                g_updateInfo.releaseTitle = releaseName;
-                g_updateInfo.releaseNotes = releaseNotes;
-                g_updateInfo.downloadUrl = downloadUrl;
-                g_updateInfo.isDownloading = false;
-                g_updateInfo.statusText = "";
-                g_updateStatus = "available " + latestVersion;
-                g_showUpdateModal = true;
+                {
+                    std::lock_guard<std::mutex> lk(g_updateMutex);
+                    g_updateInfo.available = true;
+                    g_updateInfo.latestVersion = latestVersion;
+                    g_updateInfo.releaseTitle = releaseName;
+                    g_updateInfo.releaseNotes = releaseNotes;
+                    g_updateInfo.downloadUrl = downloadUrl;
+                    g_updateStatus = "updating " + latestVersion;
+                    g_showUpdateModal = true;
+                }
+                startUpdateDownload();
                 return;
             }
         }
@@ -988,16 +989,17 @@ void checkAutoUpdate() {
                 }
 
                 if (!downloadUrl.empty()) {
-                    std::lock_guard<std::mutex> lk(g_updateMutex);
-                    g_updateInfo.available = true;
-                    g_updateInfo.latestVersion = latestVersion;
-                    g_updateInfo.releaseTitle = releaseName;
-                    g_updateInfo.releaseNotes = releaseNotes;
-                    g_updateInfo.downloadUrl = downloadUrl;
-                    g_updateInfo.isDownloading = false;
-                    g_updateInfo.statusText = "";
-                    g_updateStatus = "available " + latestVersion;
-                    g_showUpdateModal = true;
+                    {
+                        std::lock_guard<std::mutex> lk(g_updateMutex);
+                        g_updateInfo.available = true;
+                        g_updateInfo.latestVersion = latestVersion;
+                        g_updateInfo.releaseTitle = releaseName;
+                        g_updateInfo.releaseNotes = releaseNotes;
+                        g_updateInfo.downloadUrl = downloadUrl;
+                        g_updateStatus = "updating " + latestVersion;
+                        g_showUpdateModal = true;
+                    }
+                    startUpdateDownload();
                     return;
                 }
             }
