@@ -63,6 +63,10 @@ inline void updateDiscordPresence(std::string state, std::string details) {
                 {"buttons", json::array({
                     {
                         {"label", "Скачать RolsTracker 🚀"},
+                        {"url", "https://github.com/Rolsikkk/RolsTraker/releases/latest"}
+                    },
+                    {
+                        {"label", "Сайт проекта 🌐"},
                         {"url", "https://rolstracker.3fun.workers.dev"}
                     }
                 })}
