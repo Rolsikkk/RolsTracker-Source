@@ -1854,23 +1854,41 @@ std::set<std::string> getOwnedAgents(const Session& session) {
         {"X-Riot-ClientVersion", session.clientVersion}
     };
 
-    auto res = httpRequest("GET", session.pdHost, 443, "/store/v1/entitlements/" + session.puuid + "/01a42a10-432b-4ff6-8607-4c4416826303", headers, "", true, false);
-    if (res.statusCode == 200) {
+    auto parseEntitlements = [&](const std::string& body) {
         try {
-            auto j = json::parse(res.body);
+            auto j = json::parse(body);
             if (j.contains("EntitlementsByTypes") && j["EntitlementsByTypes"].is_array()) {
                 for (const auto& group : j["EntitlementsByTypes"]) {
-                    if (group.contains("Entitlements") && group["Entitlements"].is_array()) {
-                        for (const auto& item : group["Entitlements"]) {
-                            std::string itemId = getJsonKeyStr(item, {"ItemID", "itemId"});
-                            for (auto& c : itemId) c = tolower(c);
-                            if (!itemId.empty()) owned.insert(itemId);
+                    std::string typeId = getJsonKeyStr(group, {"ItemTypeID", "itemTypeID"});
+                    for (auto& c : typeId) c = tolower(c);
+                    // 01bb38e1-da47-4e6a-9b3d-945fe4655707 is Riot's Category ID for Agents
+                    if (typeId.empty() || typeId == "01bb38e1-da47-4e6a-9b3d-945fe4655707") {
+                        if (group.contains("Entitlements") && group["Entitlements"].is_array()) {
+                            for (const auto& item : group["Entitlements"]) {
+                                std::string itemId = getJsonKeyStr(item, {"ItemID", "itemId"});
+                                for (auto& c : itemId) c = tolower(c);
+                                if (!itemId.empty()) owned.insert(itemId);
+                            }
                         }
                     }
                 }
             }
         } catch (...) {}
+    };
+
+    // 1. Query specific Agents item category (01bb38e1-da47-4e6a-9b3d-945fe4655707)
+    auto res = httpRequest("GET", session.pdHost, 443, "/store/v1/entitlements/" + session.puuid + "/01bb38e1-da47-4e6a-9b3d-945fe4655707", headers, "", true, false);
+    if (res.statusCode == 200) {
+        parseEntitlements(res.body);
     }
+    // 2. Fallback to all entitlements if specific category returned nothing extra
+    if (owned.size() <= 5) {
+        auto resAll = httpRequest("GET", session.pdHost, 443, "/store/v1/entitlements/" + session.puuid, headers, "", true, false);
+        if (resAll.statusCode == 200) {
+            parseEntitlements(resAll.body);
+        }
+    }
+    Log("[AGENTS] Fetched " + std::to_string(owned.size()) + " owned agents for " + session.puuid);
     return owned;
 }
 
@@ -4329,14 +4347,21 @@ int main() {
                     g_localPuuid = newSession.puuid;
                     if (loopCount <= 5) Log("poll: getSession done puuid=" + std::to_string(newSession.puuid.size()));
 
-                    if (!newSession.accessToken.empty()) {
-                        static bool s_ownedChecked = false;
-                        if (!s_ownedChecked) {
-                            s_ownedChecked = true;
+                    if (!newSession.accessToken.empty() && !newSession.puuid.empty()) {
+                        static std::string s_lastOwnedPuuid = "";
+                        static auto s_lastOwnedAttempt = std::chrono::steady_clock::now() - std::chrono::seconds(60);
+                        auto nowOwned = std::chrono::steady_clock::now();
+                        bool shouldFetch = (s_lastOwnedPuuid != newSession.puuid) || 
+                            (g_ownedAgents.size() <= 5 && std::chrono::duration_cast<std::chrono::seconds>(nowOwned - s_lastOwnedAttempt).count() >= 10);
+                        if (shouldFetch) {
+                            s_lastOwnedPuuid = newSession.puuid;
+                            s_lastOwnedAttempt = nowOwned;
                             std::thread([newSession]() {
                                 auto owned = getOwnedAgents(newSession);
                                 std::lock_guard<std::recursive_mutex> lk(g_mutex);
-                                g_ownedAgents = owned;
+                                if (!owned.empty()) {
+                                    g_ownedAgents = owned;
+                                }
                             }).detach();
                         }
 
@@ -5070,6 +5095,17 @@ int main() {
                 g_lastButtonClickTime = std::chrono::steady_clock::now();
                 g_pickStatusMsg = "";
                 g_currentView = AppView::AGENT_PICK;
+                if (g_ownedAgents.size() <= 5 && !session.accessToken.empty()) {
+                    Session sess = session;
+                    std::thread([sess, &screen]() {
+                        auto owned = getOwnedAgents(sess);
+                        {
+                            std::lock_guard<std::recursive_mutex> lk(g_mutex);
+                            if (!owned.empty()) g_ownedAgents = owned;
+                        }
+                        screen.PostEvent(ftxui::Event::Custom);
+                    }).detach();
+                }
                 return true;
             }
             
@@ -5317,6 +5353,17 @@ int main() {
                     g_lastButtonClickTime = std::chrono::steady_clock::now();
                     g_pickStatusMsg = "";
                     g_currentView = AppView::AGENT_PICK;
+                    if (g_ownedAgents.size() <= 5 && !session.accessToken.empty()) {
+                        Session sess = session;
+                        std::thread([sess, &screen]() {
+                            auto owned = getOwnedAgents(sess);
+                            {
+                                std::lock_guard<std::recursive_mutex> lk(g_mutex);
+                                if (!owned.empty()) g_ownedAgents = owned;
+                            }
+                            screen.PostEvent(ftxui::Event::Custom);
+                        }).detach();
+                    }
                     return true;
                 }
                 // Check "Reset Agent" button

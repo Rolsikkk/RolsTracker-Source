@@ -59,6 +59,7 @@ inline const std::vector<AgentPickerItem>& getStaticAgentList() {
 
 inline ftxui::Element renderAgentPicker(const MatchState& matchState, const std::map<std::string, std::string>& mapNameMap, const std::set<std::string>& ownedAgents) {
     using namespace ftxui;
+    g_agentBoxes.clear();
 
     std::string currentMapName = mapNameMap.count(matchState.mapId) ? mapNameMap.at(matchState.mapId) : matchState.mapId;
     if (currentMapName.empty()) currentMapName = "Неизвестно";
@@ -106,20 +107,18 @@ inline ftxui::Element renderAgentPicker(const MatchState& matchState, const std:
             std::string aid = ag.uuid;
             for (auto& c : aid) c = tolower(c);
 
-            bool isPicked = allyPickedAgents.count(aid);
+            // Показываем только тех агентов, которые есть у пользователя
             bool isOwned = (ownedAgents.empty() || ownedAgents.count(aid));
+            if (!isOwned) {
+                continue;
+            }
+
+            bool isPicked = allyPickedAgents.count(aid);
 
             if (isPicked) {
                 items.push_back(
                     text(" " + ag.name + " (Занят) ") 
                     | color(Color::GrayDark) 
-                    | center 
-                    | border
-                );
-            } else if (!isOwned && ownedAgents.size() > 5) {
-                items.push_back(
-                    text(" " + ag.name + " (Закрыт) ") 
-                    | color(Color::RGB(120, 120, 120)) 
                     | center 
                     | border
                 );
@@ -136,6 +135,10 @@ inline ftxui::Element renderAgentPicker(const MatchState& matchState, const std:
                          | center;
                 items.push_back(btn);
             }
+        }
+
+        if (items.size() <= 2) {
+            items.push_back(text(" (Нет доступных) ") | color(Color::GrayDark) | center);
         }
 
         columnElements.push_back(vbox(std::move(items)) | flex);
@@ -175,6 +178,13 @@ inline ftxui::Element renderAgentPicker(const MatchState& matchState, const std:
         hbox({
             text(" ВЫБОР АГЕНТА ДЛЯ АВТО-ПИКА ") | bold | color(Color::YellowLight),
             filler(),
+            (!ownedAgents.empty() ? 
+                hbox({
+                    text(" ДОСТУПНО: ") | bold | color(Color::Black) | bgcolor(Color::Cyan),
+                    text(" " + std::to_string(ownedAgents.size()) + " агентов ") | bold | color(Color::White) | bgcolor(Color::RGB(20, 50, 70)),
+                    text("  ")
+                })
+                : text("")),
             (g_agentFixed && !g_fixedAgentName.empty() ?
                 hbox({
                     text(" ВЫБРАН: ") | bold | color(Color::Black) | bgcolor(Color::Green),
