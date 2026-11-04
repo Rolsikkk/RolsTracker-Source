@@ -356,7 +356,7 @@ inline ftxui::Element buildTeamTable(const std::string& title, ftxui::Color titl
         } else if (hasNoSkins) {
             nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::bold | ftxui::color(ftxui::Color::RedLight));
             nameParts.push_back(ftxui::text("[СМУРФ] ") | ftxui::bold | ftxui::color(ftxui::Color::RedLight));
-        } else if ((p.hasKuronami ? 1 : 0) + (p.hasNocturnum ? 1 : 0) + (p.hasPrimordium ? 1 : 0) >= 2) {
+        } else if ((p.hasKuronami ? 1 : 0) + (p.hasNocturnum ? 1 : 0) + (p.hasPrimordium ? 1 : 0) + (p.hasNeoFrontier ? 1 : 0) >= 2) {
             nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::bold | ftxui::color(ftxui::Color::YellowLight) | ftxui::bgcolor(ftxui::Color::RGB(40, 20, 50)));
         } else if (p.hasKuronami) {
             nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::bold | ftxui::color(ftxui::Color::CyanLight) | ftxui::bgcolor(ftxui::Color::RGB(15, 45, 65)));
@@ -364,6 +364,8 @@ inline ftxui::Element buildTeamTable(const std::string& title, ftxui::Color titl
             nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::bold | ftxui::color(ftxui::Color::MagentaLight) | ftxui::bgcolor(ftxui::Color::RGB(55, 10, 45)));
         } else if (p.hasPrimordium) {
             nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::bold | ftxui::color(ftxui::Color::RedLight) | ftxui::bgcolor(ftxui::Color::RGB(65, 20, 10)));
+        } else if (p.hasNeoFrontier) {
+            nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::bold | ftxui::color(ftxui::Color::YellowLight) | ftxui::bgcolor(ftxui::Color::RGB(50, 35, 10)));
         } else {
             if (p.isMuted) {
                 nameParts.push_back(ftxui::text(" " + fullName + " ") | ftxui::color(ftxui::Color::GrayDark));
@@ -388,6 +390,11 @@ inline ftxui::Element buildTeamTable(const std::string& title, ftxui::Color titl
         // Primordium / Первоначало badge
         if (p.hasPrimordium) {
             nameParts.push_back(ftxui::text(" [ПРИМОРДИУМ]") | ftxui::bold | ftxui::color(ftxui::Color::RedLight) | ftxui::bgcolor(ftxui::Color::RGB(55, 15, 10)));
+        }
+
+        // Neo Frontier / Новый фронтир badge
+        if (p.hasNeoFrontier) {
+            nameParts.push_back(ftxui::text(" [ФРОНТИР]") | ftxui::bold | ftxui::color(ftxui::Color::YellowLight) | ftxui::bgcolor(ftxui::Color::RGB(50, 35, 10)));
         }
 
         // Smurf & Booster detection (disabled)

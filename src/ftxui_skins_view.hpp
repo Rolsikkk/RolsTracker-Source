@@ -151,6 +151,54 @@ inline bool checkPrimordiumWeapon(const std::string& wName, const std::string& s
     return true;
 }
 
+inline bool isNeoFrontierName(const std::string& skinName, const std::string& fullName) {
+    std::string sLower = skinName;
+    for (auto& c : sLower) c = tolower(c);
+    std::string fLower = fullName;
+    for (auto& c : fLower) c = tolower(c);
+    if (sLower.find("neo frontier") != std::string::npos || fLower.find("neo frontier") != std::string::npos ||
+        sLower.find("neo_frontier") != std::string::npos || fLower.find("neo_frontier") != std::string::npos ||
+        sLower.find("neofrontier") != std::string::npos || fLower.find("neofrontier") != std::string::npos) {
+        return true;
+    }
+    if (sLower.find("фронтир") != std::string::npos || fLower.find("фронтир") != std::string::npos ||
+        skinName.find("Фронтир") != std::string::npos || fullName.find("Фронтир") != std::string::npos ||
+        skinName.find("фронтир") != std::string::npos || fullName.find("фронтир") != std::string::npos) {
+        return true;
+    }
+    return false;
+}
+
+inline bool checkNeoFrontierWeapon(const std::string& wName, const std::string& skinName, const std::string& fullName, std::string& outWeapon) {
+    if (!isNeoFrontierName(skinName, fullName)) return false;
+    std::string wLower = wName;
+    for (auto& c : wLower) c = tolower(c);
+    if (wLower.find("sheriff") != std::string::npos || wName.find("Шериф") != std::string::npos) {
+        outWeapon = "Шериф";
+        return true;
+    }
+    if (wLower.find("marshal") != std::string::npos || wName.find("Маршал") != std::string::npos) {
+        outWeapon = "Маршал";
+        return true;
+    }
+    if (wLower.find("phantom") != std::string::npos || wName.find("Фантом") != std::string::npos) {
+        outWeapon = "Фантом";
+        return true;
+    }
+    if (wLower.find("odin") != std::string::npos || wName.find("Один") != std::string::npos) {
+        outWeapon = "Один";
+        return true;
+    }
+    if (wLower.find("melee") != std::string::npos || wName.find("Нож") != std::string::npos || 
+        wName.find("Топор") != std::string::npos || skinName.find("Топор") != std::string::npos || 
+        fullName.find("Axe") != std::string::npos) {
+        outWeapon = "Топор";
+        return true;
+    }
+    outWeapon = wName;
+    return true;
+}
+
 extern std::map<std::string, PlayerWeaponLoadout> g_playerLoadouts;
 extern std::recursive_mutex g_loadoutsMutex;
 extern ftxui::Box g_tabSkinsBox;
@@ -206,15 +254,18 @@ inline ftxui::Element renderCategorySection(const std::string& title, ftxui::Col
         bool isKuro = isKuronamiName(w.skinName, w.fullName);
         bool isNoct = isNocturnumName(w.skinName, w.fullName);
         bool isPrim = isPrimordiumName(w.skinName, w.fullName);
+        bool isNeo = isNeoFrontierName(w.skinName, w.fullName);
         if (isKuro) {
             skinColor = Color::CyanLight;
         } else if (isNoct) {
             skinColor = Color::MagentaLight;
         } else if (isPrim) {
             skinColor = Color::RedLight;
+        } else if (isNeo) {
+            skinColor = Color::YellowLight;
         }
 
-        Element starIcon = (w.isCustom || isKuro || isNoct || isPrim)
+        Element starIcon = (w.isCustom || isKuro || isNoct || isPrim || isNeo)
             ? (text("* ") | color(skinColor) | bold)
             : (text(". ") | color(Color::GrayDark));
 
@@ -237,7 +288,7 @@ inline ftxui::Element renderCategorySection(const std::string& title, ftxui::Col
         }
 
         Element skinText = text(dispSkin) | color(skinColor);
-        if (w.isCustom || isKuro || isNoct || isPrim) skinText = skinText | bold;
+        if (w.isCustom || isKuro || isNoct || isPrim || isNeo) skinText = skinText | bold;
         if (isKuro) skinText = skinText | bgcolor(Color::RGB(15, 45, 65));
         else if (isNoct) skinText = skinText | bgcolor(Color::RGB(55, 10, 45));
         else if (isPrim) skinText = skinText | bgcolor(Color::RGB(65, 20, 10));
@@ -493,6 +544,9 @@ inline ftxui::Element renderPlayerSkins(const PlayerWeaponLoadout& loadout) {
                 : text(""),
             g_selectedPlayerInfo.hasPrimordium
                 ? (hbox(Elements{ text(" [ ПЕРВОНАЧАЛО: " + (g_selectedPlayerInfo.primordiumWeapon.empty() ? "ВАНДАЛ/ФАНТОМ" : g_selectedPlayerInfo.primordiumWeapon) + " ] ") | bold | color(Color::RedLight) | bgcolor(Color::RGB(65, 20, 10)), text(" ") }))
+                : text(""),
+            g_selectedPlayerInfo.hasNeoFrontier
+                ? (hbox(Elements{ text(" [ НОВЫЙ ФРОНТИР: " + (g_selectedPlayerInfo.neoFrontierWeapon.empty() ? "ШЕРИФ/МАРШАЛ" : g_selectedPlayerInfo.neoFrontierWeapon) + " ] ") | bold | color(Color::YellowLight) | bgcolor(Color::RGB(50, 35, 10)), text(" ") }))
                 : text(""),
 
             text(" Особых скинов: " + std::to_string(customCount) + " из " + std::to_string(std::min(19, std::max(19, totalWeapons))) + " ") | color((loadout.loaded && customCount <= 2) ? Color::RedLight : Color::YellowLight) | bold

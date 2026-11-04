@@ -1081,6 +1081,10 @@ struct PlayerInfo {
     // Primordium Skin Detection
     bool hasPrimordium = false;
     std::string primordiumWeapon = "";
+
+    // Neo Frontier Skin Detection
+    bool hasNeoFrontier = false;
+    std::string neoFrontierWeapon = "";
 };
 
 // Global view state
@@ -1629,6 +1633,54 @@ std::string getClientPlatformBase64() {
     return cachedBase64;
 }
 
+void updateNamesFromLocalChat(const Lockfile& lock) {
+    if (lock.port == 0 || lock.password.empty()) return;
+    std::string authHeader = "Basic " + base64_encode("riot:" + lock.password);
+
+    // 1. /chat/v5/participants (bypasses streamer mode using local chat session participants)
+    auto partRes = httpRequest("GET", "127.0.0.1", lock.port, "/chat/v5/participants", {{"Authorization", authHeader}}, "", true, true);
+    if (partRes.statusCode == 200) {
+        try {
+            auto j = json::parse(partRes.body);
+            if (j.contains("participants") && j["participants"].is_array()) {
+                std::lock_guard<std::recursive_mutex> lk(g_mutex);
+                for (const auto& p : j["participants"]) {
+                    std::string puuid = getJsonKeyStr(p, {"puuid"});
+                    std::string gName = getJsonKeyStr(p, {"game_name", "gameName", "name"});
+                    std::string gTag = getJsonKeyStr(p, {"game_tag", "gameTag", "tag"});
+                    if (!puuid.empty() && !gName.empty() && gName != "Player") {
+                        g_nameCache[puuid] = {gName, gTag};
+                    }
+                }
+            }
+        } catch (...) {}
+    }
+
+    // 2. /chat/v4/presences
+    auto presRes = httpRequest("GET", "127.0.0.1", lock.port, "/chat/v4/presences", {{"Authorization", authHeader}}, "", true, true);
+    if (presRes.statusCode == 200) {
+        try {
+            auto j = json::parse(presRes.body);
+            if (j.contains("presences") && j["presences"].is_array()) {
+                std::lock_guard<std::recursive_mutex> lk(g_mutex);
+                for (const auto& p : j["presences"]) {
+                    std::string puuid = getJsonKeyStr(p, {"puuid"});
+                    if (puuid.empty()) {
+                        std::string idStr = getJsonKeyStr(p, {"id"});
+                        size_t atPos = idStr.find('@');
+                        if (atPos != std::string::npos) puuid = idStr.substr(0, atPos);
+                    }
+                    std::string gName = getJsonKeyStr(p, {"game_name", "gameName", "name"});
+                    std::string gTag = getJsonKeyStr(p, {"game_tag", "gameTag", "tag"});
+                    if (!puuid.empty() && !gName.empty() && gName != "Player") {
+                        g_nameCache[puuid] = {gName, gTag};
+                    }
+                }
+            }
+        } catch (...) {}
+    }
+}
+
 std::map<std::string, std::string> getPresencesPartyMap(const Lockfile& lock) {
     std::map<std::string, std::string> puuidToParty;
     if (lock.port == 0 || lock.password.empty()) return puuidToParty;
@@ -2052,13 +2104,12 @@ void fetchPlayerStats(const Session& session, const std::string& puuid, const st
         }
     }
 
-    // 1. Try Tracker.gg if gameName and tagLine are present
+    // 1. Try Tracker.gg with Overwolf whitelisted User-Agent
     if (!actualName.empty() && actualName != "Player" && !actualTag.empty()) {
-        std::string url = "https://api.tracker.gg/api/v2/valorant/standard/profile/riot/" + urlEncode(actualName) + "%23" + urlEncode(actualTag);
-        std::string cmd = "-s --compressed -m 3 "
-            "-H \"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36\" "
+        std::string url = "https://api.tracker.gg/api/v2/valorant/standard/profile/riot/" + urlEncode(actualName) + "%23" + urlEncode(actualTag) + "?playlist=competitive";
+        std::string cmd = "-s --compressed -m 4 "
+            "-H \"User-Agent: OverwolfClient/0.239.0.19\" "
             "-H \"Accept: application/json, text/plain, */*\" "
-            "-H \"Accept-Language: en-US,en;q=0.9\" "
             "-H \"Referer: https://tracker.gg/\" "
             "-H \"Origin: https://tracker.gg\" \"" + url + "\"";
 
@@ -2082,46 +2133,97 @@ void fetchPlayerStats(const Session& session, const std::string& puuid, const st
                         trackerSuccess = true;
                     }
                 } else if (j.contains("data") && j["data"].contains("segments") && j["data"]["segments"].is_array()) {
+                    float compKd = -1.0f;
+                    float compHs = 0.0f;
+                    int compHsCount = 0, compBsCount = 0, compLsCount = 0;
+                    int compWon = 0, compPlayed = 0, compAcs = 0;
+                    std::string favAg = "";
+
+                    float fallbackKd = -1.0f;
+                    float fallbackHs = 0.0f;
+                    int fallbackHsCount = 0, fallbackBsCount = 0, fallbackLsCount = 0;
+                    int fallbackWon = 0, fallbackPlayed = 0, fallbackAcs = 0;
+
                     for (const auto& seg : j["data"]["segments"]) {
                         std::string type = getJsonKeyStr(seg, {"type"});
+                        std::string playlist = "";
+                        if (seg.contains("attributes") && seg["attributes"].is_object()) {
+                            playlist = getJsonKeyStr(seg["attributes"], {"playlist"});
+                        }
                         if (seg.contains("stats") && seg["stats"].is_object()) {
                             const auto& s = seg["stats"];
-                            if (s.contains("kDRatio") && stats.kdRatio < 0.0f) {
-                                if (s["kDRatio"].contains("value") && s["kDRatio"]["value"].is_number()) {
-                                    stats.kdRatio = s["kDRatio"]["value"].get<float>();
+                            if (s.contains("kDRatio") && s["kDRatio"].contains("value") && s["kDRatio"]["value"].is_number()) {
+                                float kd = s["kDRatio"]["value"].get<float>();
+                                float hs = (s.contains("headshotsPercentage") && s["headshotsPercentage"].contains("value") && s["headshotsPercentage"]["value"].is_number())
+                                    ? s["headshotsPercentage"]["value"].get<float>() : 0.0f;
+                                int won = (s.contains("matchesWon") && s["matchesWon"].contains("value") && s["matchesWon"]["value"].is_number())
+                                    ? s["matchesWon"]["value"].get<int>() : 0;
+                                int played = (s.contains("matchesPlayed") && s["matchesPlayed"].contains("value") && s["matchesPlayed"]["value"].is_number())
+                                    ? s["matchesPlayed"]["value"].get<int>() : 0;
+                                int acs = (s.contains("scorePerRound") && s["scorePerRound"].contains("value") && s["scorePerRound"]["value"].is_number())
+                                    ? (int)std::round(s["scorePerRound"]["value"].get<float>()) : 0;
+                                int hsc = (s.contains("dealtHeadshots") && s["dealtHeadshots"].contains("value") && s["dealtHeadshots"]["value"].is_number())
+                                    ? s["dealtHeadshots"]["value"].get<int>() : 0;
+                                int bsc = (s.contains("dealtBodyshots") && s["dealtBodyshots"].contains("value") && s["dealtBodyshots"]["value"].is_number())
+                                    ? s["dealtBodyshots"]["value"].get<int>() : 0;
+                                int lsc = (s.contains("dealtLegshots") && s["dealtLegshots"].contains("value") && s["dealtLegshots"]["value"].is_number())
+                                    ? s["dealtLegshots"]["value"].get<int>() : 0;
+
+                                if (playlist == "competitive" && compKd < 0.0f) {
+                                    compKd = kd;
+                                    compHs = hs;
+                                    compWon = won;
+                                    compPlayed = played;
+                                    compAcs = acs;
+                                    compHsCount = hsc;
+                                    compBsCount = bsc;
+                                    compLsCount = lsc;
+                                } else if (fallbackKd < 0.0f) {
+                                    fallbackKd = kd;
+                                    fallbackHs = hs;
+                                    fallbackWon = won;
+                                    fallbackPlayed = played;
+                                    fallbackAcs = acs;
+                                    fallbackHsCount = hsc;
+                                    fallbackBsCount = bsc;
+                                    fallbackLsCount = lsc;
                                 }
-                                if (s.contains("headshotsPercentage") && s["headshotsPercentage"].contains("value") && s["headshotsPercentage"]["value"].is_number()) {
-                                    stats.hsPercent = s["headshotsPercentage"]["value"].get<float>();
-                                }
-                                if (s.contains("dealtHeadshots") && s["dealtHeadshots"].contains("value") && s["dealtHeadshots"]["value"].is_number()) {
-                                    stats.headshots = s["dealtHeadshots"]["value"].get<int>();
-                                }
-                                if (s.contains("dealtBodyshots") && s["dealtBodyshots"].contains("value") && s["dealtBodyshots"]["value"].is_number()) {
-                                    stats.bodyshots = s["dealtBodyshots"]["value"].get<int>();
-                                }
-                                if (s.contains("dealtLegshots") && s["dealtLegshots"].contains("value") && s["dealtLegshots"]["value"].is_number()) {
-                                    stats.legshots = s["dealtLegshots"]["value"].get<int>();
-                                }
-                                if (s.contains("matchesWon") && s["matchesWon"].contains("value") && s["matchesWon"]["value"].is_number()) {
-                                    stats.matchesWon = s["matchesWon"]["value"].get<int>();
-                                }
-                                if (s.contains("matchesPlayed") && s["matchesPlayed"].contains("value") && s["matchesPlayed"]["value"].is_number()) {
-                                    stats.matchesPlayed = s["matchesPlayed"]["value"].get<int>();
-                                }
-                                if (s.contains("scorePerRound") && s["scorePerRound"].contains("value") && s["scorePerRound"]["value"].is_number()) {
-                                    stats.acs = (int)std::round(s["scorePerRound"]["value"].get<float>());
-                                }
-                                stats.hasData = true;
-                                stats.source = "Tracker.gg";
-                                trackerSuccess = true;
                             }
                         }
                         if (type == "agent" && seg.contains("metadata") && seg["metadata"].contains("name")) {
                             std::string agentName = getJsonKeyStr(seg["metadata"], {"name"});
-                            if (stats.favAgent.empty() && !agentName.empty()) {
-                                stats.favAgent = agentName;
+                            if (favAg.empty() && !agentName.empty()) {
+                                favAg = agentName;
                             }
                         }
+                    }
+
+                    if (compKd >= 0.0f) {
+                        stats.kdRatio = compKd;
+                        stats.hsPercent = compHs;
+                        stats.headshots = compHsCount;
+                        stats.bodyshots = compBsCount;
+                        stats.legshots = compLsCount;
+                        stats.matchesWon = compWon;
+                        stats.matchesPlayed = compPlayed;
+                        stats.acs = compAcs;
+                        stats.favAgent = favAg;
+                        stats.hasData = true;
+                        stats.source = "Tracker.gg";
+                        trackerSuccess = true;
+                    } else if (fallbackKd >= 0.0f) {
+                        stats.kdRatio = fallbackKd;
+                        stats.hsPercent = fallbackHs;
+                        stats.headshots = fallbackHsCount;
+                        stats.bodyshots = fallbackBsCount;
+                        stats.legshots = fallbackLsCount;
+                        stats.matchesWon = fallbackWon;
+                        stats.matchesPlayed = fallbackPlayed;
+                        stats.acs = fallbackAcs;
+                        stats.favAgent = favAg;
+                        stats.hasData = true;
+                        stats.source = "Tracker.gg";
+                        trackerSuccess = true;
                     }
                 }
             } catch (...) {}
@@ -2162,6 +2264,10 @@ void fetchPlayerStats(const Session& session, const std::string& puuid, const st
                     for (const auto& matchItem : histJ["History"]) {
                         std::string matchId = getJsonKeyStr(matchItem, {"MatchID", "matchId"});
                         if (matchId.empty()) continue;
+                        std::string qId = getJsonKeyStr(matchItem, {"QueueID", "queueId"});
+                        if (!qId.empty() && (qId == "deathmatch" || qId == "spikerush" || qId == "swiftplay" || qId == "ggteam" || qId == "hurm" || qId == "onefa" || qId == "snowball")) {
+                            continue; // Skip deathmatch and arcade modes to match Tracker.gg competitive K/D
+                        }
 
                         json matchJ;
                         bool hasCachedMatch = false;
@@ -2375,9 +2481,13 @@ void resolveDisplayNamesAndRanks(const Session& session, std::vector<PlayerInfo>
                     std::string subject = getJsonKeyStr(item, {"Subject", "subject"});
                     std::string gameName = getJsonKeyStr(item, {"GameName", "gameName"});
                     std::string tagLine = getJsonKeyStr(item, {"TagLine", "tagLine"});
-                    if (gameName.empty()) gameName = "Player";
-                    if (g_nameCache.size() > 500) g_nameCache.erase(g_nameCache.begin());
-                    g_nameCache[subject] = {gameName, tagLine};
+                    if (!gameName.empty() && gameName != "Player") {
+                        if (g_nameCache.size() > 500) g_nameCache.erase(g_nameCache.begin());
+                        g_nameCache[subject] = {gameName, tagLine};
+                    } else if (!g_nameCache.count(subject)) {
+                        if (g_nameCache.size() > 500) g_nameCache.erase(g_nameCache.begin());
+                        g_nameCache[subject] = {"Player", tagLine.empty() ? "VAL" : tagLine};
+                    }
                 }
             } catch (...) {}
         }
@@ -4445,7 +4555,16 @@ int main() {
                                 }
                             }
                             if (loopCount <= 5) Log("poll: getPresencesPartyMap");
+                            updateNamesFromLocalChat(newLock);
                             auto presencePartyMap = getPresencesPartyMap(newLock);
+                            for (auto& p : newState.players) {
+                                if ((p.gameName.empty() || p.gameName == "Player") && g_nameCache.count(p.puuid)) {
+                                    if (g_nameCache[p.puuid].first != "Player" && !g_nameCache[p.puuid].first.empty()) {
+                                        p.gameName = g_nameCache[p.puuid].first;
+                                        p.tagLine = g_nameCache[p.puuid].second;
+                                    }
+                                }
+                            }
                             for (auto& p : newState.players) {
                                 if (p.partyId.empty() && presencePartyMap.count(p.puuid)) {
                                     p.partyId = presencePartyMap[p.puuid];
@@ -4772,6 +4891,8 @@ int main() {
                                 std::string nWeapon = "";
                                 bool prFound = false;
                                 std::string prWeapon = "";
+                                 bool nfFound = false;
+                                 std::string nfWeapon = "";
                                 for (const auto& [wId, w] : pl.weapons) {
                                     if (w.isCustom) cCount++;
                                     std::string outW;
@@ -4789,6 +4910,11 @@ int main() {
                                         prFound = true;
                                         prWeapon = outPr;
                                     }
+                                     std::string outNf;
+                                     if (checkNeoFrontierWeapon(w.weaponName, w.skinName, w.fullName, outNf)) {
+                                         nfFound = true;
+                                         nfWeapon = outNf;
+                                     }
                                 }
                                 g_selectedPlayerInfo.skinsLoaded = true;
                                 g_selectedPlayerInfo.customSkinCount = cCount;
@@ -4799,6 +4925,8 @@ int main() {
                                 g_selectedPlayerInfo.nocturnumWeapon = nWeapon;
                                 g_selectedPlayerInfo.hasPrimordium = prFound;
                                 g_selectedPlayerInfo.primordiumWeapon = prWeapon;
+                                 g_selectedPlayerInfo.hasNeoFrontier = nfFound;
+                                 g_selectedPlayerInfo.neoFrontierWeapon = nfWeapon;
                             }
                         }
                     }
@@ -4860,6 +4988,8 @@ int main() {
                             std::string nWeapon = "";
                             bool prFound = false;
                             std::string prWeapon = "";
+                            bool nfFound = false;
+                            std::string nfWeapon = "";
                             for (const auto& [wId, w] : pl.weapons) {
                                 if (w.isCustom) cCount++;
                                 std::string outW;
@@ -4877,6 +5007,11 @@ int main() {
                                     prFound = true;
                                     prWeapon = outPr;
                                 }
+                                std::string outNf;
+                                if (checkNeoFrontierWeapon(w.weaponName, w.skinName, w.fullName, outNf)) {
+                                    nfFound = true;
+                                    nfWeapon = outNf;
+                                }
                             }
                             p.skinsLoaded = true;
                             p.customSkinCount = cCount;
@@ -4887,6 +5022,8 @@ int main() {
                             p.nocturnumWeapon = nWeapon;
                             p.hasPrimordium = prFound;
                             p.primordiumWeapon = prWeapon;
+                            p.hasNeoFrontier = nfFound;
+                            p.neoFrontierWeapon = nfWeapon;
                         }
                     }
                 }

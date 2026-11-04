@@ -162,6 +162,12 @@ inline ftxui::Element renderPlayerStats(const std::map<std::string, std::string>
         headerItems.push_back(text(prText) | bold | color(Color::RedLight) | bgcolor(Color::RGB(65, 20, 10)) | center);
     }
 
+    if (g_selectedPlayerInfo.hasNeoFrontier) {
+        std::string nfW = g_selectedPlayerInfo.neoFrontierWeapon.empty() ? "ШЕРИФ / МАРШАЛ" : g_selectedPlayerInfo.neoFrontierWeapon;
+        std::string nfText = " [ ЭКИПИРОВАН СКИН НОВЫЙ ФРОНТИР: " + nfW + " ] ";
+        headerItems.push_back(text(nfText) | bold | color(Color::YellowLight) | bgcolor(Color::RGB(50, 35, 10)) | center);
+    }
+
     headerItems.push_back(separator());
     headerItems.push_back(hbox({
         renderProfileTabs(PlayerProfileTab::STATS),
