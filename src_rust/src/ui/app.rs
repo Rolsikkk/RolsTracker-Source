@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use ratatui::layout::Rect;
 use crate::agents::AgentDatabase;
-use crate::riot::models::{MatchState, PlayerWeaponLoadout};
+use crate::riot::models::{MatchState, PlayerWeaponLoadout, WeaponSkinInfo};
 use crate::skins::WeaponDb;
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -13,10 +13,12 @@ pub enum ViewMode {
 
 pub struct App {
     pub mode: ViewMode,
+    pub profile_tab: usize, // 0 = SKINS, 1 = STATS
     pub match_state: MatchState,
     pub selected_player_idx: usize,
     pub selected_agent_idx: usize,
     pub selected_skin_player_puuid: String,
+    pub selected_skin_detail: Option<WeaponSkinInfo>,
     pub owned_agents: Vec<String>,
     pub fixed_agent_uuid: String,
     pub fixed_agent_name: String,
@@ -39,16 +41,23 @@ pub struct App {
     pub player_row_rects: Vec<(Rect, usize)>,
     pub modal_close_btn_rect: Rect,
     pub agent_item_rects: Vec<(Rect, usize)>,
+    pub tab_skins_rect: Rect,
+    pub tab_stats_rect: Rect,
+    pub back_btn_rect: Rect,
+    pub open_tracker_btn_rect: Rect,
+    pub skin_row_rects: Vec<(Rect, String)>,
 }
 
 impl App {
     pub fn new(agent_db: AgentDatabase, weapon_db: WeaponDb) -> Self {
         Self {
             mode: ViewMode::Main,
+            profile_tab: 0,
             match_state: MatchState::default(),
             selected_player_idx: 0,
             selected_agent_idx: 0,
             selected_skin_player_puuid: String::new(),
+            selected_skin_detail: None,
             owned_agents: Vec::new(),
             fixed_agent_uuid: String::new(),
             fixed_agent_name: String::new(),
@@ -70,6 +79,11 @@ impl App {
             player_row_rects: Vec::new(),
             modal_close_btn_rect: Rect::default(),
             agent_item_rects: Vec::new(),
+            tab_skins_rect: Rect::default(),
+            tab_stats_rect: Rect::default(),
+            back_btn_rect: Rect::default(),
+            open_tracker_btn_rect: Rect::default(),
+            skin_row_rects: Vec::new(),
         }
     }
 
@@ -124,6 +138,15 @@ impl App {
                     }
                     return;
                 }
+                // Click on [ 🔄 ПЕРЕЗАПУСК ]
+                let r_rect = self.restart_btn_rect;
+                if x >= r_rect.x && x < r_rect.x + r_rect.width && y >= r_rect.y && y < r_rect.y + r_rect.height {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                        std::process::exit(0);
+                    }
+                    return;
+                }
             }
             ViewMode::AutoPicker => {
                 let c_rect = self.modal_close_btn_rect;
@@ -156,10 +179,72 @@ impl App {
                 }
             }
             ViewMode::SkinsInspector => {
-                let c_rect = self.modal_close_btn_rect;
-                if x >= c_rect.x && x < c_rect.x + c_rect.width && y >= c_rect.y && y < c_rect.y + c_rect.height {
+                if self.selected_skin_detail.is_some() {
+                    self.selected_skin_detail = None;
+                    return;
+                }
+
+                // Click [ Назад ]
+                let b_rect = self.back_btn_rect;
+                if x >= b_rect.x && x < b_rect.x + b_rect.width && y >= b_rect.y && y < b_rect.y + b_rect.height {
                     self.mode = ViewMode::Main;
                     return;
+                }
+
+                // Click [ Открыть Tracker.gg ]
+                let tr_rect = self.open_tracker_btn_rect;
+                if x >= tr_rect.x && x < tr_rect.x + tr_rect.width && y >= tr_rect.y && y < tr_rect.y + tr_rect.height {
+                    if let Some(p) = self.match_state.players.get(self.selected_player_idx) {
+                        if !p.game_name.is_empty() {
+                            let url = format!("https://tracker.gg/valorant/profile/riot/{}%23{}/overview", p.game_name, p.tag_line);
+                            let _ = std::process::Command::new("cmd").args(["/c", "start", &url]).spawn();
+                        }
+                    }
+                    return;
+                }
+
+                // Click [ Выбрать агента ]
+                let pa_rect = self.pick_btn_rect;
+                if x >= pa_rect.x && x < pa_rect.x + pa_rect.width && y >= pa_rect.y && y < pa_rect.y + pa_rect.height {
+                    self.mode = ViewMode::AutoPicker;
+                    return;
+                }
+
+                // Click [ 🔄 Перезапуск ]
+                let r_rect = self.restart_btn_rect;
+                if x >= r_rect.x && x < r_rect.x + r_rect.width && y >= r_rect.y && y < r_rect.y + r_rect.height {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                        std::process::exit(0);
+                    }
+                    return;
+                }
+
+                // Click Tab 1: [ * СКИНЫ ОРУЖИЯ (1/S) ]
+                let t1_rect = self.tab_skins_rect;
+                if x >= t1_rect.x && x < t1_rect.x + t1_rect.width && y >= t1_rect.y && y < t1_rect.y + t1_rect.height {
+                    self.profile_tab = 0;
+                    return;
+                }
+
+                // Click Tab 2: [   СТАТИСТИКА БОЯ (2/T) ]
+                let t2_rect = self.tab_stats_rect;
+                if x >= t2_rect.x && x < t2_rect.x + t2_rect.width && y >= t2_rect.y && y < t2_rect.y + t2_rect.height {
+                    self.profile_tab = 1;
+                    return;
+                }
+
+                // Click on weapon rows
+                for (rect, weapon_uuid) in &self.skin_row_rects {
+                    if x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height {
+                        let puuid = self.get_selected_player_puuid().unwrap_or_default();
+                        if let Some(loadout) = self.player_loadouts.get(&puuid) {
+                            if let Some(wsi) = loadout.weapons.get(weapon_uuid) {
+                                self.selected_skin_detail = Some(wsi.clone());
+                            }
+                        }
+                        return;
+                    }
                 }
             }
         }

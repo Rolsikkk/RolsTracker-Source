@@ -365,11 +365,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     a.fixed_agent_uuid.clear();
                                     a.fixed_agent_name.clear();
                                 }
+                                KeyCode::Char('r') | KeyCode::Char('R') => {
+                                    if let Ok(exe) = std::env::current_exe() {
+                                        let _ = std::process::Command::new(exe).spawn();
+                                        std::process::exit(0);
+                                    }
+                                }
                                 _ => {}
                             },
                             ViewMode::SkinsInspector => match key.code {
                                 KeyCode::Esc => {
-                                    a.mode = ViewMode::Main;
+                                    if a.selected_skin_detail.is_some() {
+                                        a.selected_skin_detail = None;
+                                    } else {
+                                        a.mode = ViewMode::Main;
+                                    }
+                                }
+                                KeyCode::Char('1') | KeyCode::Char('s') | KeyCode::Char('S') => {
+                                    a.profile_tab = 0;
+                                }
+                                KeyCode::Char('2') | KeyCode::Char('t') | KeyCode::Char('T') => {
+                                    a.profile_tab = 1;
+                                }
+                                KeyCode::Char('a') | KeyCode::Char('A') => {
+                                    a.mode = ViewMode::AutoPicker;
+                                }
+                                KeyCode::Char('r') | KeyCode::Char('R') => {
+                                    if let Ok(exe) = std::env::current_exe() {
+                                        let _ = std::process::Command::new(exe).spawn();
+                                        std::process::exit(0);
+                                    }
                                 }
                                 _ => {}
                             },

@@ -50,6 +50,35 @@ pub const DEFAULT_WEAPONS: &[DefaultWeapon] = &[
     DefaultWeapon { uuid: "2f59173c-4bed-b6c3-2191-dea9b58be9c7", name: "Нож", category: "ХОЛОДНОЕ ОРУЖИЕ", category_order: 7, weapon_order: 19 },
 ];
 
+fn extract_chroma_variant(chroma_name: &str, skin_name: &str) -> String {
+    if chroma_name.is_empty() {
+        return String::new();
+    }
+    let clean = chroma_name.replace(['\r', '\n'], " ");
+    if let Some(last_quote) = clean.rfind('"') {
+        if last_quote > 0 {
+            if let Some(prev_quote) = clean[..last_quote].rfind('"') {
+                let variant = &clean[prev_quote + 1..last_quote];
+                if variant != skin_name && !variant.is_empty() && variant.len() < 35 {
+                    return variant.to_string();
+                }
+            }
+        }
+    }
+    if let (Some(p_open), Some(p_close)) = (clean.rfind('('), clean.rfind(')')) {
+        if p_close > p_open {
+            let inner = &clean[p_open + 1..p_close];
+            if let (Some(q1), Some(q2)) = (inner.find('"'), inner.rfind('"')) {
+                if q2 > q1 {
+                    return inner[q1 + 1..q2].to_string();
+                }
+            }
+            return inner.to_string();
+        }
+    }
+    String::new()
+}
+
 pub struct WeaponDb {
     pub weapon_names: HashMap<String, String>,
     pub skin_names: HashMap<String, String>,
@@ -109,11 +138,29 @@ impl WeaponDb {
                             }
 
                             if let Some(chromas) = s.get("chromas").and_then(|c| c.as_array()) {
-                                for c in chromas {
+                                let total_chromas = chromas.len();
+                                for (c_idx, c) in chromas.iter().enumerate() {
                                     let c_uuid = c.get("uuid").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                                    let c_name = c.get("displayName").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let c_name = c.get("displayName").and_then(|v| v.as_str()).unwrap_or("");
                                     if !c_uuid.is_empty() {
-                                        chroma_names.insert(c_uuid, c_name);
+                                        let var_name = if total_chromas > 1 {
+                                            if c_idx == 0 {
+                                                "Базовая".to_string()
+                                            } else {
+                                                let v = extract_chroma_variant(c_name, &s_name);
+                                                if v.is_empty() {
+                                                    format!("Расцветка {}", c_idx + 1)
+                                                } else {
+                                                    v
+                                                }
+                                            }
+                                        } else {
+                                            String::new()
+                                        };
+                                        chroma_names.insert(c_uuid.clone(), var_name);
+                                        if !skin_names.contains_key(&c_uuid) {
+                                            skin_names.insert(c_uuid, s_name.clone());
+                                        }
                                     }
                                 }
                             }
@@ -164,7 +211,7 @@ impl WeaponDb {
             || skin_name == "Melee"
             || skin_name.is_empty());
 
-        let full_name = if !chroma_name.is_empty() && chroma_name != skin_name {
+        let full_name = if is_custom && !chroma_name.is_empty() && chroma_name != "Базовая" {
             format!("{} ({})", skin_name, chroma_name)
         } else {
             skin_name.clone()

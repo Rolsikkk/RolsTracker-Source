@@ -10,31 +10,92 @@ use super::app::App;
 use crate::agents::{AgentMeta, ALL_AGENTS};
 
 pub fn render_picker(f: &mut Frame, app: &mut App) {
-    let area = centered_rect(90, 80, f.area());
-    f.render_widget(Clear, area);
+    let size = f.area();
+    let container_width = size.width.min(116).max(80);
+    let x_offset = (size.width.saturating_sub(container_width)) / 2;
+    let full_area = Rect {
+        x: x_offset,
+        y: 0,
+        width: container_width,
+        height: size.height,
+    };
+
+    f.render_widget(Clear, full_area);
+
+    let outer_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray));
+    f.render_widget(outer_block, full_area);
+
+    let inner_area = Rect {
+        x: full_area.x + 1,
+        y: full_area.y + 1,
+        width: full_area.width.saturating_sub(2),
+        height: full_area.height.saturating_sub(2),
+    };
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .margin(1)
         .constraints([
-            Constraint::Length(2), // Title
-            Constraint::Min(12),   // 4 Columns by Role
-            Constraint::Length(2), // Bottom bar
+            Constraint::Length(1), // Top Banner
+            Constraint::Length(1), // Separator
+            Constraint::Length(1), // Subtitle
+            Constraint::Length(1), // Separator
+            Constraint::Min(16),   // 4 Columns by Role
+            Constraint::Length(1), // Separator
+            Constraint::Length(1), // Bottom Buttons Row
         ])
-        .split(area);
+        .split(inner_area);
 
-    let title_line = Line::from(vec![
-        Span::styled("⚡ МГНОВЕННЫЙ АВТО-ПИК АГЕНТОВ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        Span::raw(" │ "),
-        if !app.fixed_agent_name.is_empty() {
-            Span::styled(format!("Выбран: {} (авто-пик активен)", app.fixed_agent_name), Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD))
-        } else {
-            Span::styled("Кликните на агента для выбора", Style::default().fg(Color::Gray))
-        },
-    ]);
-    f.render_widget(Paragraph::new(title_line), chunks[0]);
+    // 1. Top Banner
+    let mut banner_spans = vec![
+        Span::styled(" ВЫБОР АГЕНТА ДЛЯ АВТО-ПИКА ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+    ];
 
-    // 4 Columns: Дуэлянты, Зачинщики, Специалисты, Стражи
+    let mut right_spans = Vec::new();
+    let owned_count = if app.owned_agents.is_empty() {
+        ALL_AGENTS.len()
+    } else {
+        app.owned_agents.len()
+    };
+
+    right_spans.push(Span::styled(" ДОСТУПНО: ", Style::default().bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD)));
+    right_spans.push(Span::styled(format!(" {} агентов ", owned_count), Style::default().bg(Color::Rgb(20, 50, 70)).fg(Color::White).add_modifier(Modifier::BOLD)));
+    right_spans.push(Span::raw("  "));
+
+    if !app.fixed_agent_name.is_empty() {
+        right_spans.push(Span::styled(" ВЫБРАН: ", Style::default().bg(Color::Green).fg(Color::Black).add_modifier(Modifier::BOLD)));
+        right_spans.push(Span::styled(format!(" {} (авто-пик 4-6с) ", app.fixed_agent_name), Style::default().bg(Color::Rgb(30, 80, 40)).fg(Color::White).add_modifier(Modifier::BOLD)));
+    } else {
+        let map_name = if !app.match_state.map_id.is_empty() { &app.match_state.map_id } else { "Ожидание" };
+        right_spans.push(Span::styled(" КАРТА: ", Style::default().bg(Color::Yellow).fg(Color::Black).add_modifier(Modifier::BOLD)));
+        right_spans.push(Span::styled(format!(" {} ", map_name), Style::default().bg(Color::Rgb(50, 50, 75)).fg(Color::White).add_modifier(Modifier::BOLD)));
+    }
+
+    let left_len: usize = banner_spans.iter().map(|s| s.content.chars().count()).sum();
+    let right_len: usize = right_spans.iter().map(|s| s.content.chars().count()).sum();
+    let spacer = (chunks[0].width as usize).saturating_sub(left_len + right_len);
+
+    banner_spans.push(Span::raw(" ".repeat(spacer)));
+    banner_spans.extend(right_spans);
+    f.render_widget(Paragraph::new(Line::from(banner_spans)), chunks[0]);
+
+    // 2. Separator
+    let sep_text = "─".repeat(chunks[1].width as usize);
+    f.render_widget(Paragraph::new(Span::styled(&sep_text, Style::default().fg(Color::DarkGray))), chunks[1]);
+
+    // 3. Subtitle
+    let sub = Line::from(Span::styled(
+        "Выберите агента. При нахождении матча он будет автоматически пикнут через 4-6 сек (случайная задержка).",
+        Style::default().fg(Color::Gray),
+    ));
+    f.render_widget(Paragraph::new(sub).alignment(ratatui::layout::Alignment::Center), chunks[2]);
+
+    // 4. Separator
+    f.render_widget(Paragraph::new(Span::styled(&sep_text, Style::default().fg(Color::DarkGray))), chunks[3]);
+
+    // 5. 4 Role Columns
     let role_cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -43,7 +104,7 @@ pub fn render_picker(f: &mut Frame, app: &mut App) {
             Constraint::Percentage(25),
             Constraint::Percentage(25),
         ])
-        .split(chunks[1]);
+        .split(chunks[4]);
 
     let mut duelists = Vec::new();
     let mut initiators = Vec::new();
@@ -66,48 +127,26 @@ pub fn render_picker(f: &mut Frame, app: &mut App) {
     render_role_column(f, role_cols[2], "СПЕЦИАЛИСТЫ", Color::LightMagenta, &controllers, app);
     render_role_column(f, role_cols[3], "СТРАЖИ", Color::Cyan, &sentinels, app);
 
-    // Bottom action bar
-    app.modal_close_btn_rect = Rect {
-        x: chunks[2].x + 1,
-        y: chunks[2].y,
-        width: 22,
-        height: 1,
-    };
-    let close_hover = app.mouse_y == chunks[2].y && app.mouse_x >= chunks[2].x && app.mouse_x < chunks[2].x + 24;
+    // 6. Separator
+    f.render_widget(Paragraph::new(Span::styled(&sep_text, Style::default().fg(Color::DarkGray))), chunks[5]);
 
-    let bottom_line = Line::from(vec![
-        Span::styled(
-            " [ Закрыть (Esc) ] ",
-            if close_hover {
-                Style::default().bg(Color::DarkGray).fg(Color::White).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            },
-        ),
-        Span::raw("   "),
-        Span::styled(" [C] Сбросить выбор ", Style::default().fg(Color::Red)),
-    ]);
-    f.render_widget(Paragraph::new(bottom_line), chunks[2]);
-
-    let modal_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Double)
-        .style(Style::default().fg(Color::Yellow));
-    f.render_widget(modal_block, area);
+    // 7. Bottom Buttons Row
+    render_picker_bottom_buttons(f, chunks[6], app);
 }
 
 fn render_role_column(
     f: &mut Frame,
     area: Rect,
     role_title: &str,
-    role_color: Color,
-    agents: &[(usize, &'static AgentMeta)],
+    title_color: Color,
+    agents: &[(usize, &AgentMeta)],
     app: &mut App,
 ) {
-    let block = Block::default()
+    let col_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .title(Span::styled(format!(" {} ", role_title), Style::default().fg(role_color).add_modifier(Modifier::BOLD)));
+        .border_style(Style::default().fg(Color::DarkGray));
+    f.render_widget(col_block, area);
 
     let inner = Rect {
         x: area.x + 1,
@@ -117,71 +156,86 @@ fn render_role_column(
     };
 
     let mut lines = Vec::new();
+    lines.push(Line::from(Span::styled(
+        format!("── {} ──", role_title),
+        Style::default().fg(title_color).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::raw(""));
 
-    for (r_idx, (global_idx, a)) in agents.iter().enumerate() {
-        let is_owned = if app.owned_agents.is_empty() {
-            true
-        } else {
-            app.owned_agents.contains(&a.uuid.to_lowercase())
-        };
+    let start_y = inner.y + 2;
+    for (i, (agent_idx, a)) in agents.iter().enumerate() {
+        let is_selected = app.fixed_agent_uuid.eq_ignore_ascii_case(a.uuid);
+        let btn_y = start_y + (i as u16);
 
-        let is_fixed = app.fixed_agent_uuid.eq_ignore_ascii_case(a.uuid);
-
-        let row_y = inner.y + (r_idx as u16 * 2);
         let btn_rect = Rect {
             x: inner.x,
-            y: row_y,
+            y: btn_y,
             width: inner.width,
             height: 1,
         };
+        app.agent_item_rects.push((btn_rect, *agent_idx));
 
-        if is_owned {
-            app.agent_item_rects.push((btn_rect, *global_idx));
-        }
+        let is_hovered = app.mouse_y == btn_y && app.mouse_x >= inner.x && app.mouse_x < inner.x + inner.width;
 
-        let is_hovered = is_owned && app.mouse_y == row_y && app.mouse_x >= inner.x && app.mouse_x < inner.x + inner.width;
-
-        let label = if is_fixed {
+        let label = if is_selected {
             format!("★ {} (ВЫБРАН) ★", a.name)
-        } else if !is_owned {
-            format!("{} (Закрыт)", a.name)
         } else {
             a.name.to_string()
         };
 
-        let style = if is_fixed {
-            Style::default().bg(Color::Rgb(20, 70, 30)).fg(Color::LightGreen).add_modifier(Modifier::BOLD)
+        let style = if is_selected {
+            Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)
         } else if is_hovered {
-            Style::default().bg(Color::Rgb(40, 50, 70)).fg(Color::White).add_modifier(Modifier::BOLD)
-        } else if !is_owned {
-            Style::default().fg(Color::DarkGray)
+            Style::default().bg(Color::DarkGray).fg(Color::White).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::White)
         };
 
-        lines.push(Line::from(Span::styled(format!(" {:<16}", label), style)));
-        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(label, style)));
     }
 
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    f.render_widget(Paragraph::new(lines).alignment(ratatui::layout::Alignment::Center), inner);
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
+fn render_picker_bottom_buttons(f: &mut Frame, area: Rect, app: &mut App) {
+    let btn_back = "[ Назад в меню ]";
+    let btn_restart = "[ 🔄 Перезапуск ]";
+    let btn_clear = "[ Сбросить выбор (отключить авто-пик) ]";
 
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
+    let gap = "     ";
+    let total_len = btn_back.chars().count() + gap.chars().count() + btn_restart.chars().count() + gap.chars().count() + btn_clear.chars().count();
+    let pad = (area.width as usize).saturating_sub(total_len) / 2;
+
+    let mut x_cur = area.x + pad as u16;
+    app.modal_close_btn_rect = Rect { x: x_cur, y: area.y, width: btn_back.chars().count() as u16, height: 1 };
+    x_cur += btn_back.chars().count() as u16 + gap.chars().count() as u16;
+
+    app.restart_btn_rect = Rect { x: x_cur, y: area.y, width: btn_restart.chars().count() as u16, height: 1 };
+    x_cur += btn_restart.chars().count() as u16 + gap.chars().count() as u16;
+
+    let clear_rect = Rect { x: x_cur, y: area.y, width: btn_clear.chars().count() as u16, height: 1 };
+
+    let back_hover = app.mouse_y == area.y && app.mouse_x >= app.modal_close_btn_rect.x && app.mouse_x < app.modal_close_btn_rect.x + app.modal_close_btn_rect.width;
+    let restart_hover = app.mouse_y == area.y && app.mouse_x >= app.restart_btn_rect.x && app.mouse_x < app.restart_btn_rect.x + app.restart_btn_rect.width;
+    let clear_hover = app.mouse_y == area.y && app.mouse_x >= clear_rect.x && app.mouse_x < clear_rect.x + clear_rect.width;
+
+    let line = Line::from(vec![
+        Span::raw(" ".repeat(pad)),
+        Span::styled(
+            btn_back,
+            if back_hover { Style::default().bg(Color::Gray).fg(Color::Black).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::Gray).add_modifier(Modifier::BOLD) },
+        ),
+        Span::raw(gap),
+        Span::styled(
+            btn_restart,
+            if restart_hover { Style::default().bg(Color::Red).fg(Color::Black).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD) },
+        ),
+        Span::raw(gap),
+        Span::styled(
+            btn_clear,
+            if clear_hover { Style::default().bg(Color::Red).fg(Color::Black).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD) },
+        ),
+    ]);
+
+    f.render_widget(Paragraph::new(line), area);
 }
