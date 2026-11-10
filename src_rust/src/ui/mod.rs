@@ -6,7 +6,7 @@ pub mod view_skins;
 use app::{App, ViewMode};
 use ratatui::Frame;
 
-pub fn render(f: &mut Frame, app: &App) {
+pub fn render(f: &mut Frame, app: &mut App) {
     view_main::render_main(f, app);
 
     match app.mode {
@@ -16,6 +16,6 @@ pub fn render(f: &mut Frame, app: &App) {
         ViewMode::SkinsInspector => {
             view_skins::render_skins(f, app);
         }
-        _ => {}
+        ViewMode::Main => {}
     }
 }

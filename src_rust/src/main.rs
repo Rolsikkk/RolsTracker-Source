@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind},
+    execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-    ExecutableCommand,
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::Mutex;
@@ -37,13 +37,11 @@ use ui::app::{App, ViewMode};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. HTTP Clients
-    // Local Riot client requires accepting invalid/self-signed certs
     let riot_client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(5))
         .build()?;
 
-    // General client for external APIs (Tracker.gg, valorant-api.com)
     let general_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .build()?;
@@ -55,9 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 3. Initialize Shared App State
     let app = Arc::new(Mutex::new(App::new(agent_db, weapon_db)));
 
-    // 4. Setup Terminal
+    // 4. Setup Terminal with Mouse Capture
     enable_raw_mode()?;
-    stdout().execute(EnterAlternateScreen)?;
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
 
     // 5. Discord RPC & Telemetry
@@ -74,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(async move {
         let mut name_cache: HashMap<String, (String, String)> = HashMap::new();
         let mut history_cache: HashMap<String, Vec<String>> = HashMap::new();
-        let mut cached_lock: Option<Lockfile> = None;
+        let mut cached_lock: Option<Lockfile>;
         let mut cached_session: Option<Session> = None;
         let mut last_match_id = String::new();
 
@@ -255,129 +253,151 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             let mut a = app.lock().await;
             a.frame_count = a.frame_count.wrapping_add(1);
-            terminal.draw(|f| ui::render(f, &a))?;
+            terminal.draw(|f| ui::render(f, &mut a))?;
         }
 
         // Handle Events (Tick 33ms ~30 FPS)
         if event::poll(Duration::from_millis(33))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
+            match event::read()? {
+                // Mouse event support (Clicking, Hovering, Scrolling)
+                Event::Mouse(mouse_event) => {
                     let mut a = app.lock().await;
+                    a.mouse_x = mouse_event.column;
+                    a.mouse_y = mouse_event.row;
 
-                    match a.mode {
-                        ViewMode::Main => {
-                            if a.dodge_confirm {
-                                match key.code {
-                                    KeyCode::Char('y') | KeyCode::Char('Y') => {
-                                        a.dodge_confirm = false;
-                                        let match_id = a.match_state.match_id.clone();
-                                        if let Some(session) = get_session(&read_lockfile().unwrap_or_default(), &riot_client).await {
-                                            let _ = dodge_match(&session, &riot_client, &match_id).await;
-                                        }
-                                    }
-                                    _ => {
-                                        a.dodge_confirm = false;
-                                    }
-                                }
-                            } else {
-                                match key.code {
-                                    KeyCode::Char('q') | KeyCode::Char('Q') => {
-                                        a.should_quit = true;
-                                    }
-                                    KeyCode::Down | KeyCode::Char('j') => {
-                                        a.next_player();
-                                    }
-                                    KeyCode::Up | KeyCode::Char('k') => {
-                                        a.prev_player();
-                                    }
-                                    KeyCode::Char('p') | KeyCode::Char('P') => {
-                                        a.mode = ViewMode::AutoPicker;
-                                    }
-                                    KeyCode::Char('s') | KeyCode::Char('S') => {
-                                        if let Some(puuid) = a.get_selected_player_puuid() {
-                                            a.selected_skin_player_puuid = puuid;
-                                            a.mode = ViewMode::SkinsInspector;
-                                        }
-                                    }
-                                    KeyCode::Char('d') | KeyCode::Char('D') => {
-                                        if a.match_state.phase == "pregame" {
-                                            a.dodge_confirm = true;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
+                    match mouse_event.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            a.mouse_down = true;
+                            a.handle_mouse_click(mouse_event.column, mouse_event.row);
                         }
-                        ViewMode::AutoPicker => match key.code {
-                            KeyCode::Esc => {
-                                a.mode = ViewMode::Main;
-                            }
-                            KeyCode::Down | KeyCode::Char('j') => {
-                                let max = if a.owned_agents.is_empty() {
-                                    ALL_AGENTS.len()
-                                } else {
-                                    a.owned_agents.len()
-                                };
-                                if max > 0 {
-                                    a.selected_agent_idx = (a.selected_agent_idx + 1) % max;
-                                }
-                            }
-                            KeyCode::Up | KeyCode::Char('k') => {
-                                let max = if a.owned_agents.is_empty() {
-                                    ALL_AGENTS.len()
-                                } else {
-                                    a.owned_agents.len()
-                                };
-                                if max > 0 {
-                                    if a.selected_agent_idx == 0 {
-                                        a.selected_agent_idx = max - 1;
-                                    } else {
-                                        a.selected_agent_idx -= 1;
-                                    }
-                                }
-                            }
-                            KeyCode::Enter => {
-                                let available: Vec<_> = ALL_AGENTS
-                                    .iter()
-                                    .filter(|ag| {
-                                        if a.owned_agents.is_empty() {
-                                            true
-                                        } else {
-                                            a.owned_agents.contains(&ag.uuid.to_lowercase())
-                                        }
-                                    })
-                                    .collect();
-
-                                if let Some(selected) = available.get(a.selected_agent_idx) {
-                                    a.fixed_agent_uuid = selected.uuid.to_string();
-                                    a.fixed_agent_name = selected.name.to_string();
-                                }
-                                a.mode = ViewMode::Main;
-                            }
-                            KeyCode::Char('c') | KeyCode::Char('C') => {
-                                a.fixed_agent_uuid.clear();
-                                a.fixed_agent_name.clear();
-                            }
-                            _ => {}
-                        },
-                        ViewMode::SkinsInspector => match key.code {
-                            KeyCode::Esc => {
-                                a.mode = ViewMode::Main;
-                            }
-                            _ => {}
-                        },
-                        ViewMode::Help => match key.code {
-                            KeyCode::Esc => {
-                                a.mode = ViewMode::Main;
-                            }
-                            _ => {}
-                        },
-                    }
-
-                    if a.should_quit {
-                        break;
+                        MouseEventKind::Up(MouseButton::Left) => {
+                            a.mouse_down = false;
+                        }
+                        MouseEventKind::ScrollDown => {
+                            a.next_player();
+                        }
+                        MouseEventKind::ScrollUp => {
+                            a.prev_player();
+                        }
+                        _ => {}
                     }
                 }
+
+                // Keyboard events
+                Event::Key(key) => {
+                    if key.kind == KeyEventKind::Press {
+                        let mut a = app.lock().await;
+
+                        match a.mode {
+                            ViewMode::Main => {
+                                if a.dodge_confirm {
+                                    match key.code {
+                                        KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                            a.dodge_confirm = false;
+                                            let match_id = a.match_state.match_id.clone();
+                                            if let Some(session) = get_session(&read_lockfile().unwrap_or_default(), &riot_client).await {
+                                                let _ = dodge_match(&session, &riot_client, &match_id).await;
+                                            }
+                                        }
+                                        _ => {
+                                            a.dodge_confirm = false;
+                                        }
+                                    }
+                                } else {
+                                    match key.code {
+                                        KeyCode::Char('q') | KeyCode::Char('Q') => {
+                                            a.should_quit = true;
+                                        }
+                                        KeyCode::Down | KeyCode::Char('j') => {
+                                            a.next_player();
+                                        }
+                                        KeyCode::Up | KeyCode::Char('k') => {
+                                            a.prev_player();
+                                        }
+                                        KeyCode::Char('p') | KeyCode::Char('P') => {
+                                            a.mode = ViewMode::AutoPicker;
+                                        }
+                                        KeyCode::Char('s') | KeyCode::Char('S') => {
+                                            if let Some(puuid) = a.get_selected_player_puuid() {
+                                                a.selected_skin_player_puuid = puuid;
+                                                a.mode = ViewMode::SkinsInspector;
+                                            }
+                                        }
+                                        KeyCode::Char('d') | KeyCode::Char('D') => {
+                                            if a.match_state.phase == "pregame" {
+                                                a.dodge_confirm = true;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            ViewMode::AutoPicker => match key.code {
+                                KeyCode::Esc => {
+                                    a.mode = ViewMode::Main;
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    let max = if a.owned_agents.is_empty() {
+                                        ALL_AGENTS.len()
+                                    } else {
+                                        a.owned_agents.len()
+                                    };
+                                    if max > 0 {
+                                        a.selected_agent_idx = (a.selected_agent_idx + 1) % max;
+                                    }
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    let max = if a.owned_agents.is_empty() {
+                                        ALL_AGENTS.len()
+                                    } else {
+                                        a.owned_agents.len()
+                                    };
+                                    if max > 0 {
+                                        if a.selected_agent_idx == 0 {
+                                            a.selected_agent_idx = max - 1;
+                                        } else {
+                                            a.selected_agent_idx -= 1;
+                                        }
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    let available: Vec<_> = ALL_AGENTS
+                                        .iter()
+                                        .filter(|ag| {
+                                            if a.owned_agents.is_empty() {
+                                                true
+                                            } else {
+                                                a.owned_agents.contains(&ag.uuid.to_lowercase())
+                                            }
+                                        })
+                                        .collect();
+
+                                    if let Some(selected) = available.get(a.selected_agent_idx) {
+                                        a.fixed_agent_uuid = selected.uuid.to_string();
+                                        a.fixed_agent_name = selected.name.to_string();
+                                    }
+                                    a.mode = ViewMode::Main;
+                                }
+                                KeyCode::Char('c') | KeyCode::Char('C') => {
+                                    a.fixed_agent_uuid.clear();
+                                    a.fixed_agent_name.clear();
+                                }
+                                _ => {}
+                            },
+                            ViewMode::SkinsInspector => match key.code {
+                                KeyCode::Esc => {
+                                    a.mode = ViewMode::Main;
+                                }
+                                _ => {}
+                            },
+                        }
+
+                        if a.should_quit {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -389,7 +409,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 9. Cleanup & Restore Terminal
     disable_raw_mode()?;
-    stdout().execute(LeaveAlternateScreen)?;
+    execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
     println!("RolsTracker завершил работу.");
     Ok(())
 }

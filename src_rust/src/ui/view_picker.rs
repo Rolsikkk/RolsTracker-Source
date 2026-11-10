@@ -2,36 +2,29 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
     Frame,
 };
 
 use super::app::App;
 use crate::agents::ALL_AGENTS;
 
-pub fn render_picker(f: &mut Frame, app: &App) {
-    let area = centered_rect(60, 70, f.area());
+pub fn render_picker(f: &mut Frame, app: &mut App) {
+    let area = centered_rect(58, 65, f.area());
     f.render_widget(Clear, area);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
         .constraints([
-            Constraint::Length(3), // Title / fixed info
-            Constraint::Min(10),   // List of agents
-            Constraint::Length(3), // Controls info
+            Constraint::Length(2), // Title
+            Constraint::Min(8),    // List of agents
+            Constraint::Length(2), // Close button
         ])
         .split(area);
 
-    let fixed_text = if !app.fixed_agent_name.is_empty() {
-        format!("Текущий выбор: {} (Зафиксирован)", app.fixed_agent_name)
-    } else {
-        "Агент не выбран (нажмите Enter для выбора)".to_string()
-    };
-
     let title_block = Paragraph::new(vec![
-        Line::from(Span::styled("⚡ МГНОВЕННЫЙ АВТО-ПИК АГЕНТОВ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled(fixed_text, Style::default().fg(Color::Cyan))),
+        Line::from(Span::styled("⚡ ВЫБОР АГЕНТА ДЛЯ АВТО-ПИКА", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))),
     ]).block(Block::default().borders(Borders::NONE));
     f.render_widget(title_block, chunks[0]);
 
@@ -47,12 +40,29 @@ pub fn render_picker(f: &mut Frame, app: &App) {
         })
         .collect();
 
+    app.agent_item_rects.clear();
+    let list_y = chunks[1].y + 1;
+
     let items: Vec<ListItem> = available_agents
         .iter()
         .enumerate()
         .map(|(idx, a)| {
             let is_selected = idx == app.selected_agent_idx;
             let cursor = if is_selected { "▶ " } else { "  " };
+
+            // Save hitbox for mouse click
+            let item_y = list_y + idx as u16;
+            app.agent_item_rects.push((
+                Rect {
+                    x: chunks[1].x,
+                    y: item_y,
+                    width: chunks[1].width,
+                    height: 1,
+                },
+                idx,
+            ));
+
+            let is_hovered = app.mouse_y == item_y && app.mouse_x >= chunks[1].x && app.mouse_x < chunks[1].x + chunks[1].width;
 
             let role_col = match a.role {
                 "Дуэлянт" => Color::LightRed,
@@ -67,8 +77,8 @@ pub fn render_picker(f: &mut Frame, app: &App) {
                 Span::styled(format!("[{}]", a.role), Style::default().fg(role_col)),
             ]);
 
-            let style = if is_selected {
-                Style::default().bg(Color::Rgb(40, 40, 60))
+            let style = if is_selected || is_hovered {
+                Style::default().bg(Color::Rgb(35, 45, 65)).add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -79,27 +89,36 @@ pub fn render_picker(f: &mut Frame, app: &App) {
 
     let list_block = Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .title(" Доступные агенты ")
         .style(Style::default().fg(Color::Cyan));
     let list_widget = List::new(items).block(list_block);
     f.render_widget(list_widget, chunks[1]);
 
-    let controls_text = Line::from(vec![
-        Span::styled("[Enter] ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-        Span::raw("Выбрать  "),
-        Span::styled("[C] ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
-        Span::raw("Сбросить  "),
-        Span::styled("[Esc] ", Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Span::raw("Закрыть"),
-    ]);
+    // Close button
+    app.modal_close_btn_rect = Rect {
+        x: chunks[2].x + 1,
+        y: chunks[2].y,
+        width: 18,
+        height: 1,
+    };
+    let close_hover = app.mouse_y == chunks[2].y && app.mouse_x >= chunks[2].x && app.mouse_x < chunks[2].x + 20;
 
-    let controls_block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().fg(Color::DarkGray));
-    f.render_widget(Paragraph::new(controls_text).block(controls_block), chunks[2]);
+    let close_text = Line::from(vec![
+        Span::styled(
+            " [ Закрыть (Esc) ] ",
+            if close_hover {
+                Style::default().bg(Color::DarkGray).fg(Color::White).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ),
+    ]);
+    f.render_widget(Paragraph::new(close_text), chunks[2]);
 
     let modal_block = Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Double)
         .style(Style::default().fg(Color::Yellow));
     f.render_widget(modal_block, area);
 }

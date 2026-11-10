@@ -2,14 +2,14 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table},
+    widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table},
     Frame,
 };
 
 use super::app::App;
 use crate::skins::DEFAULT_WEAPONS;
 
-pub fn render_skins(f: &mut Frame, app: &App) {
+pub fn render_skins(f: &mut Frame, app: &mut App) {
     let area = centered_rect(80, 85, f.area());
     f.render_widget(Clear, area);
 
@@ -19,7 +19,7 @@ pub fn render_skins(f: &mut Frame, app: &App) {
         .constraints([
             Constraint::Length(4), // Header / Player Info
             Constraint::Min(10),   // Weapons Table
-            Constraint::Length(3), // Footer
+            Constraint::Length(2), // Close Button
         ])
         .split(area);
 
@@ -103,17 +103,33 @@ pub fn render_skins(f: &mut Frame, app: &App) {
 
     let table = Table::new(rows, widths)
         .header(header)
-        .block(Block::default().borders(Borders::ALL).title(" 19 видов оружия "));
+        .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" 19 видов оружия "));
     f.render_widget(table, chunks[1]);
 
+    // Close button
+    app.modal_close_btn_rect = Rect {
+        x: chunks[2].x + 1,
+        y: chunks[2].y,
+        width: 18,
+        height: 1,
+    };
+    let close_hover = app.mouse_y == chunks[2].y && app.mouse_x >= chunks[2].x && app.mouse_x < chunks[2].x + 20;
+
     let footer_text = Line::from(vec![
-        Span::styled("[Esc] ", Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Span::raw("Закрыть окно скинов"),
+        Span::styled(
+            " [ Закрыть (Esc) ] ",
+            if close_hover {
+                Style::default().bg(Color::DarkGray).fg(Color::White).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ),
     ]);
-    f.render_widget(Paragraph::new(footer_text).block(Block::default().borders(Borders::ALL)), chunks[2]);
+    f.render_widget(Paragraph::new(footer_text), chunks[2]);
 
     let border_block = Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Double)
         .style(Style::default().fg(Color::Cyan));
     f.render_widget(border_block, area);
 }
