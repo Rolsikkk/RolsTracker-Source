@@ -46,6 +46,7 @@ pub struct App {
     pub back_btn_rect: Rect,
     pub open_tracker_btn_rect: Rect,
     pub skin_row_rects: Vec<(Rect, String)>,
+    pub last_click: std::time::Instant,
 }
 
 impl App {
@@ -84,6 +85,7 @@ impl App {
             back_btn_rect: Rect::default(),
             open_tracker_btn_rect: Rect::default(),
             skin_row_rects: Vec::new(),
+            last_click: std::time::Instant::now(),
         }
     }
 
@@ -108,6 +110,11 @@ impl App {
     }
 
     pub fn handle_mouse_click(&mut self, x: u16, y: u16) {
+        if self.last_click.elapsed() < std::time::Duration::from_millis(200) {
+            return;
+        }
+        self.last_click = std::time::Instant::now();
+
         match self.mode {
             ViewMode::Main => {
                 // Click on player rows
@@ -195,10 +202,7 @@ impl App {
                 let tr_rect = self.open_tracker_btn_rect;
                 if x >= tr_rect.x && x < tr_rect.x + tr_rect.width && y >= tr_rect.y && y < tr_rect.y + tr_rect.height {
                     if let Some(p) = self.match_state.players.get(self.selected_player_idx) {
-                        if !p.game_name.is_empty() {
-                            let url = format!("https://tracker.gg/valorant/profile/riot/{}%23{}/overview", p.game_name, p.tag_line);
-                            let _ = std::process::Command::new("cmd").args(["/c", "start", &url]).spawn();
-                        }
+                        crate::tracker::open_tracker_in_browser(&p.game_name, &p.tag_line);
                     }
                     return;
                 }
