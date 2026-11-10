@@ -26,6 +26,8 @@ pub struct App {
     pub weapon_db: WeaponDb,
     pub should_quit: bool,
     pub dodge_confirm: bool,
+    pub frame_count: usize,
+    pub client_connected: bool,
 }
 
 impl App {
@@ -45,6 +47,8 @@ impl App {
             weapon_db,
             should_quit: false,
             dodge_confirm: false,
+            frame_count: 0,
+            client_connected: false,
         }
     }
 

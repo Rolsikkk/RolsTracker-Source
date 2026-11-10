@@ -81,11 +81,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         loop {
             // Check lockfile
             let new_lock = read_lockfile();
+            let is_connected = new_lock.is_some();
             if let Some(lock) = new_lock {
                 cached_lock = Some(lock.clone());
                 if cached_session.is_none() {
                     cached_session = get_session(&lock, &riot_c).await;
                 }
+            } else {
+                cached_lock = None;
+                cached_session = None;
+            }
+
+            {
+                let mut a = app_poll.lock().await;
+                a.client_connected = is_connected;
             }
 
             if let (Some(lock), Some(session)) = (&cached_lock, &cached_session) {
@@ -244,7 +253,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         // Render
         {
-            let a = app.lock().await;
+            let mut a = app.lock().await;
+            a.frame_count = a.frame_count.wrapping_add(1);
             terminal.draw(|f| ui::render(f, &a))?;
         }
 
