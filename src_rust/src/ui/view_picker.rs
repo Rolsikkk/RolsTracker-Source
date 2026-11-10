@@ -2,15 +2,15 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
     Frame,
 };
 
 use super::app::App;
-use crate::agents::ALL_AGENTS;
+use crate::agents::{AgentMeta, ALL_AGENTS};
 
 pub fn render_picker(f: &mut Frame, app: &mut App) {
-    let area = centered_rect(58, 65, f.area());
+    let area = centered_rect(90, 80, f.area());
     f.render_widget(Clear, area);
 
     let chunks = Layout::default()
@@ -18,93 +18,64 @@ pub fn render_picker(f: &mut Frame, app: &mut App) {
         .margin(1)
         .constraints([
             Constraint::Length(2), // Title
-            Constraint::Min(8),    // List of agents
-            Constraint::Length(2), // Close button
+            Constraint::Min(12),   // 4 Columns by Role
+            Constraint::Length(2), // Bottom bar
         ])
         .split(area);
 
-    let title_block = Paragraph::new(vec![
-        Line::from(Span::styled("⚡ ВЫБОР АГЕНТА ДЛЯ АВТО-ПИКА", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))),
-    ]).block(Block::default().borders(Borders::NONE));
-    f.render_widget(title_block, chunks[0]);
+    let title_line = Line::from(vec![
+        Span::styled("⚡ МГНОВЕННЫЙ АВТО-ПИК АГЕНТОВ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+        Span::raw(" │ "),
+        if !app.fixed_agent_name.is_empty() {
+            Span::styled(format!("Выбран: {} (авто-пик активен)", app.fixed_agent_name), Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled("Кликните на агента для выбора", Style::default().fg(Color::Gray))
+        },
+    ]);
+    f.render_widget(Paragraph::new(title_line), chunks[0]);
 
-    // Filter agents by owned
-    let available_agents: Vec<_> = ALL_AGENTS
-        .iter()
-        .filter(|a| {
-            if app.owned_agents.is_empty() {
-                true
-            } else {
-                app.owned_agents.contains(&a.uuid.to_lowercase())
-            }
-        })
-        .collect();
+    // 4 Columns: Дуэлянты, Зачинщики, Специалисты, Стражи
+    let role_cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(25),
+            Constraint::Percentage(25),
+            Constraint::Percentage(25),
+            Constraint::Percentage(25),
+        ])
+        .split(chunks[1]);
+
+    let mut duelists = Vec::new();
+    let mut initiators = Vec::new();
+    let mut controllers = Vec::new();
+    let mut sentinels = Vec::new();
+
+    for (idx, a) in ALL_AGENTS.iter().enumerate() {
+        match a.role {
+            "Дуэлянт" => duelists.push((idx, a)),
+            "Зачинщик" => initiators.push((idx, a)),
+            "Специалист" => controllers.push((idx, a)),
+            _ => sentinels.push((idx, a)),
+        }
+    }
 
     app.agent_item_rects.clear();
-    let list_y = chunks[1].y + 1;
 
-    let items: Vec<ListItem> = available_agents
-        .iter()
-        .enumerate()
-        .map(|(idx, a)| {
-            let is_selected = idx == app.selected_agent_idx;
-            let cursor = if is_selected { "▶ " } else { "  " };
+    render_role_column(f, role_cols[0], "ДУЭЛЯНТЫ", Color::LightRed, &duelists, app);
+    render_role_column(f, role_cols[1], "ИНИЦИАТОРЫ", Color::Yellow, &initiators, app);
+    render_role_column(f, role_cols[2], "СПЕЦИАЛИСТЫ", Color::LightMagenta, &controllers, app);
+    render_role_column(f, role_cols[3], "СТРАЖИ", Color::Cyan, &sentinels, app);
 
-            // Save hitbox for mouse click
-            let item_y = list_y + idx as u16;
-            app.agent_item_rects.push((
-                Rect {
-                    x: chunks[1].x,
-                    y: item_y,
-                    width: chunks[1].width,
-                    height: 1,
-                },
-                idx,
-            ));
-
-            let is_hovered = app.mouse_y == item_y && app.mouse_x >= chunks[1].x && app.mouse_x < chunks[1].x + chunks[1].width;
-
-            let role_col = match a.role {
-                "Дуэлянт" => Color::LightRed,
-                "Зачинщик" => Color::LightYellow,
-                "Специалист" => Color::LightCyan,
-                _ => Color::LightGreen,
-            };
-
-            let line = Line::from(vec![
-                Span::styled(cursor, Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("{:<14}", a.name), Style::default().fg(Color::White).add_modifier(if is_selected { Modifier::BOLD } else { Modifier::empty() })),
-                Span::styled(format!("[{}]", a.role), Style::default().fg(role_col)),
-            ]);
-
-            let style = if is_selected || is_hovered {
-                Style::default().bg(Color::Rgb(35, 45, 65)).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-
-            ListItem::new(line).style(style)
-        })
-        .collect();
-
-    let list_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .title(" Доступные агенты ")
-        .style(Style::default().fg(Color::Cyan));
-    let list_widget = List::new(items).block(list_block);
-    f.render_widget(list_widget, chunks[1]);
-
-    // Close button
+    // Bottom action bar
     app.modal_close_btn_rect = Rect {
         x: chunks[2].x + 1,
         y: chunks[2].y,
-        width: 18,
+        width: 22,
         height: 1,
     };
-    let close_hover = app.mouse_y == chunks[2].y && app.mouse_x >= chunks[2].x && app.mouse_x < chunks[2].x + 20;
+    let close_hover = app.mouse_y == chunks[2].y && app.mouse_x >= chunks[2].x && app.mouse_x < chunks[2].x + 24;
 
-    let close_text = Line::from(vec![
+    let bottom_line = Line::from(vec![
         Span::styled(
             " [ Закрыть (Esc) ] ",
             if close_hover {
@@ -113,14 +84,86 @@ pub fn render_picker(f: &mut Frame, app: &mut App) {
                 Style::default().fg(Color::DarkGray)
             },
         ),
+        Span::raw("   "),
+        Span::styled(" [C] Сбросить выбор ", Style::default().fg(Color::Red)),
     ]);
-    f.render_widget(Paragraph::new(close_text), chunks[2]);
+    f.render_widget(Paragraph::new(bottom_line), chunks[2]);
 
     let modal_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
         .style(Style::default().fg(Color::Yellow));
     f.render_widget(modal_block, area);
+}
+
+fn render_role_column(
+    f: &mut Frame,
+    area: Rect,
+    role_title: &str,
+    role_color: Color,
+    agents: &[(usize, &'static AgentMeta)],
+    app: &mut App,
+) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(Span::styled(format!(" {} ", role_title), Style::default().fg(role_color).add_modifier(Modifier::BOLD)));
+
+    let inner = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    };
+
+    let mut lines = Vec::new();
+
+    for (r_idx, (global_idx, a)) in agents.iter().enumerate() {
+        let is_owned = if app.owned_agents.is_empty() {
+            true
+        } else {
+            app.owned_agents.contains(&a.uuid.to_lowercase())
+        };
+
+        let is_fixed = app.fixed_agent_uuid.eq_ignore_ascii_case(a.uuid);
+
+        let row_y = inner.y + (r_idx as u16 * 2);
+        let btn_rect = Rect {
+            x: inner.x,
+            y: row_y,
+            width: inner.width,
+            height: 1,
+        };
+
+        if is_owned {
+            app.agent_item_rects.push((btn_rect, *global_idx));
+        }
+
+        let is_hovered = is_owned && app.mouse_y == row_y && app.mouse_x >= inner.x && app.mouse_x < inner.x + inner.width;
+
+        let label = if is_fixed {
+            format!("★ {} (ВЫБРАН) ★", a.name)
+        } else if !is_owned {
+            format!("{} (Закрыт)", a.name)
+        } else {
+            a.name.to_string()
+        };
+
+        let style = if is_fixed {
+            Style::default().bg(Color::Rgb(20, 70, 30)).fg(Color::LightGreen).add_modifier(Modifier::BOLD)
+        } else if is_hovered {
+            Style::default().bg(Color::Rgb(40, 50, 70)).fg(Color::White).add_modifier(Modifier::BOLD)
+        } else if !is_owned {
+            Style::default().fg(Color::DarkGray)
+        } else {
+            Style::default().fg(Color::White)
+        };
+
+        lines.push(Line::from(Span::styled(format!(" {:<16}", label), style)));
+        lines.push(Line::raw(""));
+    }
+
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

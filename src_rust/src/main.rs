@@ -19,8 +19,9 @@ mod skins;
 mod tpm;
 mod tracker;
 mod ui;
+mod window;
 
-use agents::{AgentDatabase, ALL_AGENTS};
+use agents::AgentDatabase;
 use discord::DiscordRpc;
 use riot::{
     endpoints::{
@@ -28,7 +29,7 @@ use riot::{
         make_riot_headers, resolve_display_names, update_names_from_local_chat,
     },
     lockfile::read_lockfile,
-    models::{Lockfile, PlayerWeaponLoadout, Session},
+    models::{Lockfile, Session},
     session::get_session,
 };
 use skins::WeaponDb;
@@ -36,7 +37,10 @@ use ui::app::{App, ViewMode};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. HTTP Clients
+    // 1. Set optimal window size (1120x700, 120 cols x 35 lines)
+    window::apply_optimal_window_size();
+
+    // 2. HTTP Clients
     let riot_client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(5))
@@ -46,25 +50,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(6))
         .build()?;
 
-    // 2. Load databases
+    // 3. Load databases
     let agent_db = AgentDatabase::load_or_fetch(&general_client).await;
     let weapon_db = WeaponDb::load_or_fetch(&general_client).await;
 
-    // 3. Initialize Shared App State
+    // 4. Initialize Shared App State
     let app = Arc::new(Mutex::new(App::new(agent_db, weapon_db)));
 
-    // 4. Setup Terminal with Mouse Capture
+    // 5. Setup Terminal with Mouse Capture
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
 
-    // 5. Discord RPC & Telemetry
+    // 6. Discord RPC & Telemetry
     let mut discord_rpc = DiscordRpc::new();
     discord_rpc.update_presence("В приложении", "RolsTracker [Rust]");
 
     let client_id = tpm::get_client_id();
 
-    // 6. Background Polling Task
+    // 7. Background Polling Task
     let app_poll = Arc::clone(&app);
     let riot_c = riot_client.clone();
     let gen_c = general_client.clone();
@@ -74,7 +78,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut history_cache: HashMap<String, Vec<String>> = HashMap::new();
         let mut cached_lock: Option<Lockfile>;
         let mut cached_session: Option<Session> = None;
-        let mut last_match_id = String::new();
 
         loop {
             // Check lockfile
@@ -101,6 +104,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Live match state
                 let mut state = get_live_match_state(session, &riot_c).await;
+
+                // Always fetch local player's loadout if in lobby or game
+                if !session.puuid.is_empty() {
+                    let has_local_loadout = {
+                        let a = app_poll.lock().await;
+                        a.player_loadouts.contains_key(&session.puuid)
+                    };
+
+                    if !has_local_loadout {
+                        let my_loadout_url = format!("https://{}/personalization/v2/players/{}/playerloadout", session.pd_host, session.puuid);
+                        let headers = make_riot_headers(session);
+                        if let Ok(res) = riot_c.get(&my_loadout_url).headers(headers).send().await {
+                            if res.status() == 200 {
+                                if let Ok(j) = res.json::<serde_json::Value>().await {
+                                    let mut a = app_poll.lock().await;
+                                    let parsed = a.weapon_db.parse_loadouts_json(&j, &session.puuid);
+                                    for (k, v) in parsed {
+                                        a.player_loadouts.insert(k, v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 if state.phase != "none" {
                     // Fetch owned agents for auto-pick if not loaded
@@ -135,44 +162,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
 
-                    // Fetch weapon skins & check special collections (Kuronami, Nocturnum, Primordium, Neo Frontier, Booster)
-                    if state.match_id != last_match_id {
-                        last_match_id = state.match_id.clone();
-                    }
-
-                    // Fetch loadouts for coregame
+                    // Fetch match loadouts from coregame or per-player
                     if state.phase == "coregame" {
                         let loadouts_url = format!("https://{}/core-game/v1/matches/{}/loadouts", session.glz_host, state.match_id);
                         let headers = make_riot_headers(session);
-                        if let Ok(l_res) = riot_c.get(&loadouts_url).headers(headers).send().await {
+                        if let Ok(l_res) = riot_c.get(&loadouts_url).headers(headers.clone()).send().await {
                             if l_res.status() == 200 {
                                 if let Ok(j) = l_res.json::<serde_json::Value>().await {
-                                    if let Some(loadouts_arr) = j.get("Loadouts").and_then(|v| v.as_array()) {
-                                        let app_guard = app_poll.lock().await;
-                                        let mut new_loadouts = HashMap::new();
+                                    let mut a = app_poll.lock().await;
+                                    let parsed = a.weapon_db.parse_loadouts_json(&j, "");
+                                    for (k, v) in parsed {
+                                        a.player_loadouts.insert(k, v);
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-                                        for entry in loadouts_arr {
-                                            let p_puuid = entry.get("CharacterID").or_else(|| entry.get("Subject")).and_then(|v| v.as_str()).unwrap_or("");
-                                            if let Some(items) = entry.get("Loadout").and_then(|l| l.get("Items")).and_then(|v| v.as_object()) {
-                                                let mut p_loadout = PlayerWeaponLoadout {
-                                                    puuid: p_puuid.to_string(),
-                                                    weapons: HashMap::new(),
-                                                    loaded: true,
-                                                };
-
-                                                for (w_uuid, item) in items {
-                                                    let s_uuid = item.get("Sockets").and_then(|s| s.get("baskeSkinSocket")).and_then(|s| s.get("Item")).and_then(|i| i.get("ID")).and_then(|v| v.as_str()).unwrap_or("");
-                                                    let c_uuid = item.get("Sockets").and_then(|s| s.get("baskeSkinChromaSocket")).and_then(|s| s.get("Item")).and_then(|i| i.get("ID")).and_then(|v| v.as_str()).unwrap_or("");
-                                                    let skin_info = app_guard.weapon_db.resolve_skin(w_uuid, s_uuid, c_uuid);
-                                                    p_loadout.weapons.insert(w_uuid.clone(), skin_info);
-                                                }
-                                                new_loadouts.insert(p_puuid.to_string(), p_loadout);
-                                            }
-                                        }
-                                        drop(app_guard);
-
+                    // Also fetch per-player loadout for any player without loadout
+                    for p in &state.players {
+                        let has_it = {
+                            let a = app_poll.lock().await;
+                            a.player_loadouts.contains_key(&p.puuid)
+                        };
+                        if !has_it && !p.puuid.is_empty() {
+                            let url = format!("https://{}/personalization/v2/players/{}/playerloadout", session.pd_host, p.puuid);
+                            let headers = make_riot_headers(session);
+                            if let Ok(res) = riot_c.get(&url).headers(headers).send().await {
+                                if res.status() == 200 {
+                                    if let Ok(j) = res.json::<serde_json::Value>().await {
                                         let mut a = app_poll.lock().await;
-                                        a.player_loadouts = new_loadouts;
+                                        let parsed = a.weapon_db.parse_loadouts_json(&j, &p.puuid);
+                                        for (k, v) in parsed {
+                                            a.player_loadouts.insert(k, v);
+                                        }
                                     }
                                 }
                             }
@@ -229,7 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    // 7. Periodic Telemetry Heartbeat (every 60s)
+    // 8. Periodic Telemetry Heartbeat (every 60s)
     let c_id = client_id.clone();
     let gen_c_hb = general_client.clone();
     let app_hb = Arc::clone(&app);
@@ -247,7 +270,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    // 8. Main Event & Render Loop
+    // 9. Main Event & Render Loop
     loop {
         // Render
         {
@@ -318,7 +341,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             a.mode = ViewMode::AutoPicker;
                                         }
                                         KeyCode::Char('s') | KeyCode::Char('S') => {
-                                            if let Some(puuid) = a.get_selected_player_puuid() {
+                                            let puuid_opt = a.get_selected_player_puuid()
+                                                .or_else(|| a.match_state.players.first().map(|p| p.puuid.clone()));
+                                            if let Some(puuid) = puuid_opt {
                                                 a.selected_skin_player_puuid = puuid;
                                                 a.mode = ViewMode::SkinsInspector;
                                             }
@@ -334,48 +359,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             ViewMode::AutoPicker => match key.code {
                                 KeyCode::Esc => {
-                                    a.mode = ViewMode::Main;
-                                }
-                                KeyCode::Down | KeyCode::Char('j') => {
-                                    let max = if a.owned_agents.is_empty() {
-                                        ALL_AGENTS.len()
-                                    } else {
-                                        a.owned_agents.len()
-                                    };
-                                    if max > 0 {
-                                        a.selected_agent_idx = (a.selected_agent_idx + 1) % max;
-                                    }
-                                }
-                                KeyCode::Up | KeyCode::Char('k') => {
-                                    let max = if a.owned_agents.is_empty() {
-                                        ALL_AGENTS.len()
-                                    } else {
-                                        a.owned_agents.len()
-                                    };
-                                    if max > 0 {
-                                        if a.selected_agent_idx == 0 {
-                                            a.selected_agent_idx = max - 1;
-                                        } else {
-                                            a.selected_agent_idx -= 1;
-                                        }
-                                    }
-                                }
-                                KeyCode::Enter => {
-                                    let available: Vec<_> = ALL_AGENTS
-                                        .iter()
-                                        .filter(|ag| {
-                                            if a.owned_agents.is_empty() {
-                                                true
-                                            } else {
-                                                a.owned_agents.contains(&ag.uuid.to_lowercase())
-                                            }
-                                        })
-                                        .collect();
-
-                                    if let Some(selected) = available.get(a.selected_agent_idx) {
-                                        a.fixed_agent_uuid = selected.uuid.to_string();
-                                        a.fixed_agent_name = selected.name.to_string();
-                                    }
                                     a.mode = ViewMode::Main;
                                 }
                                 KeyCode::Char('c') | KeyCode::Char('C') => {
@@ -407,7 +390,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // 9. Cleanup & Restore Terminal
+    // 10. Cleanup & Restore Terminal
     disable_raw_mode()?;
     execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
     println!("RolsTracker завершил работу.");
