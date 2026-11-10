@@ -1,6 +1,7 @@
 # RolsTracker 🎯
 
 ![C++](https://img.shields.io/badge/C++-20-blue.svg)
+![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Version](https://img.shields.io/github/v/release/Rolsikkk/RolsTracker)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)
@@ -12,67 +13,99 @@
 <a name="english"></a>
 ## 🇺🇸 English
 
-A lightning-fast, portable, terminal-based **Valorant stats tracker and lobby companion** built in C++20 with [FTXUI](https://github.com/ArthurSonzogni/FTXUI). It automatically detects your live lobby, displays detailed player stats directly from Tracker.gg, shows the selected map, and provides an instant one-click agent auto-picker!
+A lightning-fast, portable, dual-engine terminal-based **Valorant stats tracker and lobby companion** featuring parallel implementations in **C++20** ([FTXUI](https://github.com/ArthurSonzogni/FTXUI)) and **Rust** ([Ratatui](https://github.com/ratatui/ratatui)). It automatically connects to the live Riot Client, detects parties across the last 20 games, displays detailed player stats directly from Tracker.gg, shows the selected map, detects weapon skins and booster status, and provides an instant one-click agent auto-picker!
+
+### ⚠️ Dual-Stack Policy & Maintenance Rule
+> [!IMPORTANT]
+> **MANDATORY DUAL-UPDATE RULE**: Whenever updates, new features, bugfixes, or API adjustments are introduced to RolsTracker, they **MUST** be implemented and maintained in **BOTH** engines (**C++20** and **Rust**). Neither version may fall behind in capabilities or parity.
 
 ### ✨ Key Features
-- 👥 **Background Party & Stack Detection (Recent 20 Games)**: Scans the last 20 matches of all lobby players in the background to detect who is queued together! Finds Duos, Trios, 4-stacks, and 5-stacks for both allies and enemies (where Riot completely hides party IDs), displaying vibrant color-coded badges (`#1 ДУО`, `#2 ТРИО`) and shared match counts.
-- ⚡ **Booster Detection via Equipped Weapon Skins**: Automatically inspects player weapon loadouts in the background. If a player has $\le 2$ custom skins across their entire 19-weapon loadout, they are flagged as `[БУСТЕР ⚡]` with skin counts and warning banners.
-- 🎨 **In-Game Weapon Skins Inspection**: Click on any player in the lobby to see their complete weapon loadout! All 19 weapons are neatly categorized into *Sidearms, SMGs, Shotguns, Rifles, Snipers, Heavies, Melee* exactly like in the in-game Valorant Arsenal, complete with chroma variants and custom skin highlights (`★`).
-- ⚡ **Instant Agent Auto-Picker**: Pick and lock any unlocked agent in seconds! Browse agents by roles (*Duelists, Initiators, Controllers, Sentinels*) or press `[P]` / click the picker button during Agent Select.
-- 🗺️ **Map Detection & Banner**: Clearly displays the current map prominently as soon as the pre-game lobby is generated.
-- 📊 **Tracker.gg Stats Integration**: View accurate K/D, Headshot %, ACS, Winrate, and competitive ranks for all players in the lobby (with clean handling for private profiles).
-- 📱 **Compact & Responsive UI**: Optimized layout designed to fit comfortably on any screen orientation, including vertical 1080×1920 displays and standard desktop resolutions without text clipping.
-- 🎮 **Discord Rich Presence (RPC)**: Shows your live match status, map name, and persistent match timer directly on your Discord profile.
-- 🚪 **Quick Match Dodge**: Dodge safely from agent select with penalty status tracking when needed.
-- ⚡ **Zero Lag & Multithreaded**: Low-overhead asynchronous polling ensures smooth performance and zero in-game ping spikes.
-- 🔄 **Integrated Auto-Updater**: Automatically checks and downloads the newest release from GitHub.
+- 🚀 **Dual-Engine Interactive Launcher**: On startup, users can instantly choose between running the C++ Engine or the Rust Engine.
+- 👥 **Background Party & Stack Detection (Recent 20 Games)**: Scans match histories of all players in the lobby in the background to detect Duos, Trios, 4-stacks, and 5-stacks for both allies and enemies with color-coded badges (`#1 ДУО`, `#2 ТРИО`).
+- ⚡ **Booster Detection via Weapon Skins**: Automatically inspects equipped player weapon loadouts. If a player has $\le 2$ custom skins across their 19 weapons, they are marked as `[БУСТЕР ⚡]`.
+- 🤠 **Special Skin Collections**: Identifies top skin lines in real time: Neo Frontier, Kuronami, Nocturnum, and Primordium with equipped weapon indicators.
+- 🎨 **19-Weapon Loadout Inspector**: Click or press `[S]` to see any player's complete loadout categorized into Sidearms, SMGs, Shotguns, Rifles, Snipers, Heavies, and Melee.
+- ⚡ **Instant Agent Auto-Picker**: Filtered by owned/unlocked agents with role separation (Duelist, Initiator, Controller, Sentinel).
+- 🕵️ **Streamer Mode Bypass**: Resolves real Riot IDs and tags even when players have incognito/streamer mode enabled via local chat participant queries.
+- 📊 **Tracker.gg Stats**: Accurate competitive K/D, Headshot %, ACS, and Winrate.
+- 🎮 **Discord Rich Presence (RPC)**: Real-time match status, map name, timer, and download buttons on Discord.
+- 🚪 **Dodge Match**: Safely dodge from pregame agent select with penalty checks.
 
-### ⚙️ How It Works
-1. **Riot Local Client API**: Securely connects to your local Valorant Client via the Riot lockfile.
-2. **Session Authentication**: Safely fetches local session tokens (`AccessToken`, `EntitlementsToken`).
-3. **Live State Polling**: Non-blocking background worker detects Menu, Pre-Game (Agent Select), or Core-Game (Live Match).
-4. **Data Aggregation**: Retrieves player PUUIDs, queries competitive tiers, and fetches Tracker.gg statistics asynchronously.
-
-### 📥 Download & Usage
-1. Download the latest `RolsTracker.zip` or `RolsTracker.exe` from the [Releases](https://github.com/Rolsikkk/RolsTracker/releases/latest) page.
-2. Extract the files and ensure Valorant is running.
-3. Launch `RolsTracker.exe` — enjoy real-time lobby intelligence!
+### 📁 Project Structure
+```text
+ValorantPartyChecker/
+├── CMakeLists.txt          # CMake build configuration for C++ Engine & Launcher
+├── app.rc                  # Windows application icon resources
+├── resources/              # Resources (icon.ico, transparent icon.png)
+├── settings.json           # User settings & telemetry configuration
+├── src/                    # C++20 SOURCE CODE
+│   ├── launcher.cpp        # Interactive startup engine picker
+│   ├── main.cpp            # C++ Engine core (FTXUI, WinHTTP, Polling)
+│   ├── ftxui_render.hpp    # Main dashboard view
+│   ├── ftxui_skins_view.hpp# 19-weapon loadout view
+│   ├── ftxui_agent_picker.hpp # Agent picker modal
+│   └── discord_rpc.hpp     # Discord RPC named pipe client
+├── src_rust/               # RUST SOURCE CODE
+│   ├── Cargo.toml          # Rust package dependencies (ratatui, reqwest, tokio, serde)
+│   ├── build.rs            # Windows resource compiler for icon embedding
+│   └── src/
+│       ├── main.rs         # Event loop, terminal setup, polling tasks
+│       ├── riot/           # Riot Client API (lockfile, session, endpoints, models)
+│       ├── tracker.rs      # Tracker.gg competitive statistics client
+│       ├── parties.rs      # Recent 20 matches party / stack detector
+│       ├── skins.rs        # 19 weapons catalog & skin collection detector
+│       ├── agents.rs       # Agent metadata & map database
+│       ├── discord.rs      # Rust Discord IPC RPC client
+│       ├── tpm.rs          # TPM 2.0 telemetry & heartbeat
+│       └── ui/             # Ratatui TUI views (main, picker, skins)
+└── RolsTracker.exe         # Built Interactive Launcher executable
+```
 
 ---
 
 <a name="русский"></a>
 ## 🇷🇺 Русский
 
-Молниеносный, автономный консольный **трекер статистики и помощник для Valorant**, написанный на C++20 с использованием библиотеки [FTXUI](https://github.com/ArthurSonzogni/FTXUI). Автоматически определяет лобби, загружает актуальную статистику игроков с Tracker.gg, отображает выпавшую карту и позволяет мгновенно выбирать (авто-пикать) агентов в один клик.
+Молниеносный, автономный консольный **трекер статистики и помощник для Valorant** с параллельной реализацией на двух языках: **C++20** (библиотека [FTXUI](https://github.com/ArthurSonzogni/FTXUI)) и **Rust** (библиотека [Ratatui](https://github.com/ratatui/ratatui)).
+
+### ⚠️ Обязательное правило разработки (Dual-Stack Policy)
+> [!IMPORTANT]
+> **ПРАВИЛО СИНХРОННЫХ ОБНОВЛЕНИЙ**: При любых доработках, выпуске обновлений, добавлении новых функций, экранов или исправлении багов — изменения **ОБЯЗАТЕЛЬНО** должны вноситься одновременно в **обе версии: C++ и Rust**. Обе реализации должны поддерживаться в актуальном и равнозначном состоянии.
 
 ### ✨ Основные возможности
-- 👥 **Определение пачек по последним 20 играм (в фоне)**: Автоматически сканирует историю последних 20 матчей игроков прямо во время игры и находит, кто играет вместе! Безошибочно выявляет дуо, трио, 4-стаки и фулл-пати не только среди союзников, но и во вражеской команде (где Riot намеренно скрывает Party ID), с цветными бейджами (`#1 ДУО`, `#2 ТРИО`) и количеством общих матчей.
-- ⚡ **Детект бустеров по скинам оружия**: Фоновый анализ арсенала скинов игроков. Если у игрока в активной экипировке нет скинов или всего 1-2 скина на все 19 видов оружия, программа маркирует его как `[БУСТЕР ⚡]` прямо в таблице лобби и в карточке игрока.
-- 🎨 **Просмотр скинов оружия игроков в матче**: Нажмите на имя любого игрока в лобби, чтобы увидеть его полный экипированный арсенал оружия! Все 19 видов оружия аккуратно рассортированы по категориям (*Пистолеты, Пистолеты-пулемёты, Дробовики, Винтовки, Снайперские винтовки, Пулемёты, Холодное оружие*) точно так же, как в меню «Коллекция» в самом Валоранте, с отображением расцветок (хромов) и подсветкой особых скинов (`★`).
-- ⚡ **Мгновенный авто-пик агентов**: Выбирайте и фиксируйте любого доступного агента за долю секунды! Удобная сортировка по ролям (*Дуэлянты, Зачинщики, Специалисты, Стражи*), открытие по кнопке или горячей клавише `[P]`.
-- 🗺️ **Баннер карты в Pre-Game**: Крупное и четкое отображение выпавшей карты сразу после нахождения матча.
-- 📊 **Статистика Tracker.gg**: Актуальные показатели K/D, % попаданий в голову (HS%), ACS, процент побед и текущий ранг для всех участников матча (с понятной плашкой «Закрыт» для приватных профилей).
-- 📱 **Компактный и адаптивный интерфейс**: Полная оптимизация под любые разрешения и ориентации мониторов (включая вертикальные 1080×1920) — вся информация помещается без обрезания строк.
-- 🎮 **Discord Rich Presence**: Отображение статуса матча, карты и непрерывного таймера игры в вашем профиле Discord.
-- 🚪 **Уклонение от матча (Dodge)**: Быстрый выход из лобби выбора агентов с отслеживанием статуса штрафов.
-- ⚡ **Высокая производительность**: Фоновый асинхронный опрос API без зависаний интерфейса и влияния на игровой пинг.
-- 🔄 **Встроенный авто-апдейтер**: Автоматическая проверка и загрузка обновлений с GitHub.
+- 🚀 **Интерактивный лаунчер при старте**: При каждом запуске программы пользователю предоставляется удобное меню выбора движка:
+  * `[1] C++ Версия (Classic - FTXUI, WinHTTP)`
+  * `[2] Rust Версия (Modern - Ratatui, Tokio, Reqwest)`
+  *(Поддерживаются быстрые флаги запуска `--cpp` и `--rust`).*
+- 👥 **Определение пачек по последним 20 играм (в фоне)**: Сканирует историю последних 20 матчей игроков и выявляет дуо, трио, 4-стаки и фулл-пати не только среди союзников, но и во вражеской команде с цветными бейджами (`#1 ДУО`, `#2 ТРИО`).
+- ⚡ **Детект бустеров по скинам оружия**: Если у игрока в активной экипировке $\le 2$ кастомных скинов на все 19 видов оружия, программа маркирует его как `[БУСТЕР ⚡]`.
+- 🤠 **Детект коллекций скинов**: Автоматическое распознавание премиум-коллекций прямо в лобби: *Neo Frontier (Новый фронтир), Kuronami (Куронами), Nocturnum (Ноктюрнум), Primordium (Первоначало)*.
+- 🎨 **Просмотр 19 скинов оружия**: Окно детального просмотра всего экипированного арсенала с отображением расцветок (хромов).
+- ⚡ **Мгновенный авто-пик агентов**: Экран выбора агентов с фильтрацией только по купленным/разблокированным персонажам и сортировкой по ролям (*Дуэлянты, Зачинщики, Специалисты, Стражи*).
+- 🕵️ **Обход режима стримера**: Определение настоящих Riot ID игроков, скрывших свои ники режимом стримера, через данные локального чат-сеанса Riot Client.
+- 📊 **Статистика Tracker.gg**: Точные соревновательные K/D, процент хедшотов (HS%), ACS и Winrate.
+- 🎮 **Discord Rich Presence (RPC)**: Отображение статуса матча, карты, времени игры и кнопок в профиле Discord.
+- 🚪 **Уклонение от матча (Dodge)**: Быстрый выход из лобби выбора агентов по клавише `[D]`.
 
-### ⚙️ Принцип работы
-1. **Подключение к Riot Client API**: Считывает локальный lockfile запущенного клиента игры.
-2. **Аутентификация**: Получает актуальные локальные токены (`AccessToken`, `EntitlementsToken`).
-3. **Отслеживание состояния**: Фоновый поток мгновенно распознает статус: Меню, Выбор агентов (Pre-Game) или Игра (Core-Game).
-4. **Сбор статистики**: Получает PUUID игроков, опрашивает ранги и подгружает точные показатели с Tracker.gg.
+### 🛠️ Инструкции по сборке
 
-### 📥 Установка и запуск
-1. Скачайте свежий архив `RolsTracker.zip` или файл `RolsTracker.exe` со страницы [Релизов](https://github.com/Rolsikkk/RolsTracker/releases/latest).
-2. Запустите Valorant.
-3. Запустите `RolsTracker.exe`.
+#### 1. Сборка C++ и Лаунчера:
+```powershell
+cmake -B build -G Ninja
+cmake --build build --config Release
+```
+*(Создаёт `RolsTracker.exe`, `RolsTracker_cpp.exe` и синхронизирует в корень проекта).*
+
+#### 2. Сборка Rust:
+```powershell
+cd src_rust
+cargo build --release
+copy target\release\rolstracker.exe ..\RolsTracker_rust.exe
+```
 
 ---
 
-## 📸 Поддержать проект / Support
-
-Если вам понравилась программа, не забудьте поставить звёздочку! ⭐ / If you like this project, please star the repository! ⭐
-
-[![Star History Chart](https://api.star-history.com/svg?repos=Rolsikkk/RolsTracker&type=Date)](https://star-history.com/#Rolsikkk/RolsTracker&Date)
+## 🔗 Репозитории и ссылки
+- **Исходный код проекта**: [GitHub - RolsTracker-Source](https://github.com/Rolsikkk/RolsTracker-Source)
+- **Публичный релиз-репозиторий**: [GitHub - RolsTraker](https://github.com/Rolsikkk/RolsTraker)
+- **Сайт проекта**: [rolstracker.3fun.workers.dev](https://rolstracker.3fun.workers.dev)

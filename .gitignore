@@ -7,3 +7,4 @@ build/
 *.db
 weapons_cache.json
 .vs/
+src_rust/target/
