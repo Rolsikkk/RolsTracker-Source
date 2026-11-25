@@ -23,7 +23,7 @@ add_custom_command(TARGET RolsTracker_cpp POST_BUILD
 
 # 2. Launcher Target (Interactive version selector)
 add_executable(RolsTracker src/launcher.cpp app.rc)
-target_link_libraries(RolsTracker PRIVATE shell32)
+target_link_libraries(RolsTracker PRIVATE shell32 winhttp)
 
 if(WIN32)
     target_link_options(RolsTracker PRIVATE -static -static-libgcc -static-libstdc++)

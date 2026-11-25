@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use serde_json::Value;
+
 use crate::riot::endpoints::make_riot_headers;
 use crate::riot::models::{DetectedPartyInfo, MatchState, PlayerInfo, Session};
-use serde_json::Value;
 
 pub async fn detect_parties(
     session: &Session,
@@ -9,14 +10,14 @@ pub async fn detect_parties(
     state: &MatchState,
     history_cache: &mut HashMap<String, Vec<String>>,
 ) -> HashMap<String, DetectedPartyInfo> {
-    let mut detected: HashMap<String, DetectedPartyInfo> = HashMap::new();
+    let mut detected = HashMap::new();
     if session.access_token.is_empty() || session.pd_host.is_empty() {
         return detected;
     }
 
     let headers = make_riot_headers(session);
 
-    // 1. Fetch missing match histories
+    // 1. Fetch missing recent 20 match histories
     for p in &state.players {
         if p.puuid.is_empty() || history_cache.contains_key(&p.puuid) {
             continue;
@@ -38,30 +39,40 @@ pub async fn detect_parties(
                                 .or_else(|| item.get("matchId"))
                                 .and_then(|v| v.as_str())
                             {
-                                match_ids.push(mid.to_string());
+                                if !mid.is_empty() {
+                                    match_ids.push(mid.to_string());
+                                }
                             }
+                        }
+                    }
+                    if history_cache.len() > 500 {
+                        if let Some(k) = history_cache.keys().next().cloned() {
+                            history_cache.remove(&k);
                         }
                     }
                     history_cache.insert(p.puuid.clone(), match_ids);
                 }
             }
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(40)).await;
     }
 
     // 2. Separate teams
-    let mut team_blue = Vec::new();
-    let mut team_red = Vec::new();
+    let mut team1 = Vec::new();
+    let mut team2 = Vec::new();
 
     for p in &state.players {
         if p.team_id == "Red" || p.team_id == "Defender" {
-            team_red.push(p.clone());
+            team1.push(p.clone());
+        } else if p.team_id == "Blue" || p.team_id == "Attacker" {
+            team2.push(p.clone());
         } else {
-            team_blue.push(p.clone());
+            team1.push(p.clone());
         }
     }
 
     let mut party_counter = 1;
+    let match_prefix: String = state.match_id.chars().take(8).collect();
 
     let mut analyze_team = |team: &[PlayerInfo], detected: &mut HashMap<String, DetectedPartyInfo>| {
         let n = team.len();
@@ -69,12 +80,12 @@ pub async fn detect_parties(
             return;
         }
 
-        let mut shared = vec![vec![0; n]; n];
+        let mut shared = vec![vec![0i32; n]; n];
         for i in 0..n {
             for j in (i + 1)..n {
                 let empty = Vec::new();
                 let hist_i = history_cache.get(&team[i].puuid).unwrap_or(&empty);
-                let hist_j: HashSet<_> = history_cache
+                let hist_j: HashSet<&String> = history_cache
                     .get(&team[j].puuid)
                     .unwrap_or(&empty)
                     .iter()
@@ -118,6 +129,7 @@ pub async fn detect_parties(
                     4 => "4-СТАК",
                     _ => "5-СТАК",
                 };
+                let party_id = format!("hist_party_{}_{}", match_prefix, party_counter);
 
                 for &u in &comp {
                     let mut max_shared = 0;
@@ -137,10 +149,12 @@ pub async fn detect_parties(
                     detected.insert(
                         team[u].puuid.clone(),
                         DetectedPartyInfo {
+                            party_number: party_counter,
                             party_size: p_size,
                             shared_matches: max_shared,
-                            party_label: format!("#{} {}", party_counter, p_label),
+                            party_label: p_label.to_string(),
                             partner_names: partners,
+                            party_id: party_id.clone(),
                         },
                     );
                 }
@@ -149,8 +163,14 @@ pub async fn detect_parties(
         }
     };
 
-    analyze_team(&team_blue, &mut detected);
-    analyze_team(&team_red, &mut detected);
+    if !team1.is_empty() && !team2.is_empty() {
+        analyze_team(&team1, &mut detected);
+        analyze_team(&team2, &mut detected);
+    } else if !team1.is_empty() {
+        analyze_team(&team1, &mut detected);
+    } else {
+        analyze_team(&team2, &mut detected);
+    }
 
     detected
 }
